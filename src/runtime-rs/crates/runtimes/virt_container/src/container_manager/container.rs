@@ -27,6 +27,7 @@ use kata_types::{
 use oci_spec::runtime as oci;
 
 use oci::{LinuxResources, Process as OCIProcess};
+use resource::rootfs::rootfs_upper;
 use resource::{
     cdi_devices::container_device::annotate_container_devices, ResourceManager, ResourceUpdateOp,
 };
@@ -216,6 +217,12 @@ impl Container {
         }
         inner.rootfs.push(rootfs);
 
+        let rootfs_upper = self
+            .resource_manager
+            .handler_rootfs_upper(&mut spec)
+            .await
+            .context("handler rootfs upper")?;
+
         // handler volumes
         let volumes = self
             .resource_manager
@@ -238,6 +245,18 @@ impl Container {
         spec.set_mounts(Some(oci_mounts));
         for filename in sandbox_files {
             add_sandbox_file_mount(&mut spec, filename)?;
+        }
+        if let Some(v) = rootfs_upper {
+            rootfs_upper::apply(
+                &config.container_id,
+                inner.rootfs.last(),
+                v.as_ref(),
+                &mut spec,
+                &mut storages,
+            )
+            .await
+            .context("rootfs upper")?;
+            inner.volumes.push(v);
         }
 
         let linux = spec
