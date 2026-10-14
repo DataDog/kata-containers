@@ -35,6 +35,8 @@ use qapi_spec::Dictionary;
 use std::thread;
 use std::time::Instant;
 
+mod proxy_net;
+
 /// default qmp connection read timeout
 const DEFAULT_QMP_READ_TIMEOUT: u64 = 5000;
 const DEFAULT_QMP_CONNECT_DEADLINE_MS: u64 = 50000;
