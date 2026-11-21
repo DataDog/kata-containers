@@ -101,7 +101,7 @@ seccomp_sandbox = "@DEFSECCOMPSANDBOXPARAM@"
 # CPU features
 # comma-separated list of cpu features to pass to the cpu
 # For example, `cpu_features = "pmu=off,vmx=off"
-cpu_features = "@CPUFEATURES@"
+cpu_features = "@TDXCPUFEATURES@"
 
 # CPU model
 # Guest CPU model, QEMU -cpu. Empty means host. Do not change this for TDX
