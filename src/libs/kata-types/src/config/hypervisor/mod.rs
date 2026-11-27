@@ -1684,6 +1684,11 @@ pub struct VmTemplateInfo {
     /// device_state_path is the VM device state file path.
     #[serde(default)]
     pub device_state_path: String,
+
+    /// Full mapped-ram snapshot: a single sparse file holding RAM and device
+    /// state, loaded with migrate-incoming file: (no shared memory backend).
+    #[serde(default)]
+    pub full_snapshot: bool,
 }
 
 impl VmTemplateInfo {

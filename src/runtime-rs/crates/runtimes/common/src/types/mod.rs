@@ -48,6 +48,10 @@ pub enum TaskRequest {
     UpdateContainer(UpdateRequest),
     Pid,
     ConnectContainer(ContainerID),
+    // VM-level checkpoint of the whole sandbox; the containerd Task id in
+    // the request is accepted but ignored, since one shim owns exactly one
+    // sandbox/VM.
+    CheckpointSandbox(CheckpointRequest),
 }
 
 /// TaskResponse: TaskResponse to shim
@@ -70,6 +74,7 @@ pub enum TaskResponse {
     UpdateContainer,
     Pid(PID),
     ConnectContainer(PID),
+    CheckpointSandbox,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -267,6 +272,14 @@ pub struct KillRequest {
 pub struct ShutdownRequest {
     pub container_id: String,
     pub is_now: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CheckpointRequest {
+    // Host directory, already provisioned by the caller (e.g. the sandbox
+    // checkpointer, backed by a CSI/ZFS dataset), that the VM snapshot is
+    // written into.
+    pub path: String,
 }
 
 #[derive(Debug, Clone)]

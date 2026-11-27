@@ -247,6 +247,11 @@ impl ResourceManager {
         inner.handler_rootfs_upper(spec).await
     }
 
+    pub async fn handler_vm_snapshot(&self, spec: &mut oci::Spec) {
+        let inner = self.inner.read().await;
+        inner.handler_vm_snapshot(spec)
+    }
+
     pub async fn handler_devices(
         &self,
         cid: &str,

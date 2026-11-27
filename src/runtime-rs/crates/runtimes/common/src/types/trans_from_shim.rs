@@ -5,8 +5,8 @@
 //
 
 use super::{
-    ContainerConfig, ContainerID, ContainerProcess, ExecProcessRequest, KillRequest,
-    ResizePTYRequest, SandboxConfig, SandboxID, SandboxNetworkEnv, SandboxRequest,
+    CheckpointRequest, ContainerConfig, ContainerID, ContainerProcess, ExecProcessRequest,
+    KillRequest, ResizePTYRequest, SandboxConfig, SandboxID, SandboxNetworkEnv, SandboxRequest,
     SandboxStatusRequest, ShutdownRequest, StopSandboxRequest, TaskRequest, UpdateRequest,
     DEFAULT_SHM_SIZE,
 };
@@ -272,6 +272,15 @@ impl TryFrom<api::ShutdownRequest> for TaskRequest {
         Ok(TaskRequest::ShutdownContainer(ShutdownRequest {
             container_id: from.id.to_string(),
             is_now: from.now,
+        }))
+    }
+}
+
+impl TryFrom<api::CheckpointTaskRequest> for TaskRequest {
+    type Error = anyhow::Error;
+    fn try_from(from: api::CheckpointTaskRequest) -> Result<Self> {
+        Ok(TaskRequest::CheckpointSandbox(CheckpointRequest {
+            path: from.path.to_string(),
         }))
     }
 }

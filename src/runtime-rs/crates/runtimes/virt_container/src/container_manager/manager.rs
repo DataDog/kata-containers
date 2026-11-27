@@ -98,6 +98,19 @@ impl ContainerManager for VirtContainerManager {
     async fn create_container(&self, config: ContainerConfig, spec: oci::Spec) -> Result<PID> {
         let vmm_master_tid = self.get_vmm_master_tid().await?;
 
+        // A snapshot-restored sandbox's pause task already exists in the
+        // captured VM and the VM is paused for the deferred load: faking
+        // the create keeps it away from volume handling that would need
+        // the (not yet restored) agent.
+        if config.container_id == self.sid
+            && resource::vm_snapshot_volume::start_deferred(&self.sid)
+        {
+            info!(sl!(), "sandbox task create faked: VM snapshot load deferred");
+            return Ok(PID {
+                pid: vmm_master_tid,
+            });
+        }
+
         let mut container = Container::new(
             vmm_master_tid,
             config.clone(),
@@ -334,6 +347,22 @@ impl ContainerManager for VirtContainerManager {
     #[instrument]
     async fn wait_process(&self, process: &ContainerProcess) -> Result<ProcessExitStatus> {
         let logger = logger_with_process(process);
+
+        // The snapshot-restored sandbox task's exit surfaces with the VM
+        // exit; its wait parks rather than consulting the (faked) pause
+        // container.
+        if process.process_type == ProcessType::Container
+            && process.container_id.container_id == self.sid
+            && resource::vm_snapshot_volume::start_deferred(&self.sid)
+        {
+            info!(logger, "sandbox task wait parked (snapshot-restored)");
+            // Park the wait: the restored sandbox task's exit surfaces with
+            // the VM exit, which reaps the whole task service.
+            let (tx, mut rx) = tokio::sync::watch::channel(());
+            std::mem::forget(tx);
+            while rx.changed().await.is_ok() {}
+            return Ok(ProcessExitStatus::new());
+        }
 
         let containers = self.containers.read().await;
         let container_id = &process.container_id.container_id;
