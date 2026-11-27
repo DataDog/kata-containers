@@ -184,6 +184,15 @@ impl Container {
             .handler_rootfs_upper(&mut spec)
             .await
             .context("handler rootfs upper")?;
+        self.resource_manager.handler_vm_snapshot(&mut spec).await;
+
+        // A deferred VM snapshot loads here: this container's rootfs disk
+        // is attached (device parity with the captured VM), and its volumes
+        // are about to need the restored agent. The load resumes the VM.
+        if let Some(hyp) = resource::vm_snapshot_volume::take_pending_load() {
+            info!(sl!(), "loading deferred VM snapshot after rootfs attach");
+            hyp.load_vm_snapshot().await.context("load vm snapshot")?;
+        }
 
         // handler volumes
         let volumes = self

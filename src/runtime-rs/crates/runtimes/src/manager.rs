@@ -866,6 +866,13 @@ impl RuntimeHandlerManager {
                 }
                 Ok(TaskResponse::ShutdownContainer)
             }
+            TaskRequest::CheckpointSandbox(req) => {
+                sandbox
+                    .checkpoint(&req.path)
+                    .await
+                    .context("checkpoint sandbox")?;
+                Ok(TaskResponse::CheckpointSandbox)
+            }
             TaskRequest::WaitProcess(process_id) => {
                 // Wait returns when the process exits, as the Go runtime does;
                 // the VM teardown runs in Sandbox::wait_process. containerd

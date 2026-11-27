@@ -642,6 +642,10 @@ impl ResourceManagerInner {
         .await
     }
 
+    pub fn handler_vm_snapshot(&self, spec: &mut oci::Spec) {
+        crate::vm_snapshot_volume::strip_mounts(&self.sid, spec);
+    }
+
     pub async fn handler_devices(
         &self,
         _cid: &str,

@@ -105,6 +105,38 @@ use tracing::instrument;
 use crate::vmm_process::VmmProcessIdentity;
 use crate::UNKNOWN_EXIT_STATUS;
 
+/// Pod annotation naming the CSI volume (e.g. a ZFS snapshot volume published by
+/// the sandbox checkpointer driver) holding the full VM snapshot to boot from.
+pub const SNAPSHOT_VOLUME_ANNOTATION: &str = "io.katacontainers.volume.vm-snapshot";
+
+/// Resolve the block device of a published snapshot volume: the CSI driver
+/// writes a direct-volume `mountInfo.json` keyed by the kubelet target path,
+/// which embeds the volume name.
+fn resolve_snapshot_device(volume_name: &str) -> Result<String> {
+    use base64::Engine;
+    let root = kata_types::mount::kata_direct_volume_root_path();
+    for entry in std::fs::read_dir(&root)
+        .with_context(|| format!("read direct-volume root {:?}", root))?
+    {
+        let entry = entry.context("read direct-volume entry")?;
+        let name = entry.file_name();
+        let decoded = base64::engine::general_purpose::URL_SAFE
+            .decode(name.to_string_lossy().as_bytes())
+            .context("decode direct-volume entry name")?;
+        let target = String::from_utf8(decoded).context("decode direct-volume target path")?;
+        if !target.split('/').any(|seg| seg == volume_name) {
+            continue;
+        }
+        let info = kata_types::mount::get_volume_mount_info(&target)
+            .with_context(|| format!("read mount info for volume {}", volume_name))?;
+        if info.device.is_empty() {
+            continue;
+        }
+        return Ok(info.device);
+    }
+    Err(anyhow!("no published snapshot volume named {}", volume_name))
+}
+
 pub(crate) const VIRTCONTAINER: &str = "virt_container";
 
 const STOP_VM_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1522,6 +1554,27 @@ impl Sandbox for VirtSandbox {
                 .and_then(|process| process.selinux_label().clone())
         });
 
+        // Boot the VM from a full snapshot exposed through a CSI volume
+        // (annotation names the volume) when requested. Missing or unusable
+        // snapshot falls back to a normal cold boot.
+        if let Some(volume) = sandbox_config
+            .annotations
+            .get(SNAPSHOT_VOLUME_ANNOTATION)
+            .filter(|v| !v.is_empty())
+        {
+            match resolve_snapshot_device(volume) {
+                Ok(device) => {
+                    info!(sl!(), "booting sandbox from VM snapshot volume {} at {}", volume, device);
+                    self.hypervisor.arm_vm_snapshot(&device).await?;
+                    resource::vm_snapshot_volume::arm(id, &device);
+                    resource::vm_snapshot_volume::defer_load(id, self.hypervisor.clone());
+                }
+                Err(e) => {
+                    warn!(sl!(), "VM snapshot volume {} unusable ({}), cold booting", volume, e);
+                }
+            }
+        }
+
         let prepared = self
             .hypervisor
             .prepare_vm(
@@ -1640,6 +1693,18 @@ impl Sandbox for VirtSandbox {
 
         // connect agent
         // set agent socket
+        //
+        // A snapshot-restored sandbox keeps the VM paused with the incoming
+        // migration deferred: its captured agent is already initialized and
+        // only reachable once the load resumes the VM at the first workload
+        // container create. Skip the whole agent bring-up (and the sandbox
+        // creation RPCs) for it.
+        if resource::vm_snapshot_volume::start_deferred(id) {
+            info!(sl!(), "sandbox agent bring-up deferred with snapshot load");
+            inner.state = SandboxState::Running;
+            inner.created_at = Some(std::time::SystemTime::now());
+            return Ok(());
+        }
         let address = self
             .hypervisor
             .get_agent_socket()
@@ -2316,6 +2381,13 @@ impl Sandbox for VirtSandbox {
             .await
             .context("sandbox: failed to resize direct-volume")?;
         Ok(())
+    }
+
+    async fn checkpoint(&self, path: &str) -> Result<()> {
+        self.hypervisor
+            .checkpoint_vm(path)
+            .await
+            .context("sandbox: failed to checkpoint vm")
     }
 
     async fn set_iptables(&self, is_ipv6: bool, data: Vec<u8>) -> Result<Vec<u8>> {

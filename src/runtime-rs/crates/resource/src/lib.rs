@@ -26,6 +26,7 @@ use network::NetworkConfig;
 pub mod rootfs;
 pub mod share_fs;
 pub mod volume;
+pub use volume::vm_snapshot as vm_snapshot_volume;
 pub use manager::ResourceManager;
 pub mod cdi_devices;
 pub mod coco_data;
