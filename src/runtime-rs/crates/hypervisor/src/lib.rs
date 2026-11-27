@@ -27,6 +27,7 @@ mod kernel_param;
 #[cfg(has_openvmm)]
 pub mod openvmm;
 mod param;
+pub mod process_metrics;
 #[cfg(feature = "qemu")]
 pub mod qemu;
 #[cfg(feature = "remote")]
