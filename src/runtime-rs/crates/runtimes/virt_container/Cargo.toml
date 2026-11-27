@@ -6,6 +6,7 @@ name = "virt_container"
 version = "0.1.0"
 
 [dependencies]
+base64 = "0.22"
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 awaitgroup = { workspace = true }
