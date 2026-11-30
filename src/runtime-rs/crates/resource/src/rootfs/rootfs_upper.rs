@@ -36,6 +36,7 @@ pub async fn claim(
     d: &RwLock<DeviceManager>,
     sid: &str,
     spec: &mut oci::Spec,
+    discard_supported: bool,
 ) -> Result<Option<Arc<dyn Volume>>> {
     let Some(upper) = upper_path(spec) else {
         return Ok(None);
@@ -55,7 +56,7 @@ pub async fn claim(
     // Producers such as the ZFS CSI driver declare "block"; it is handled as a raw block volume.
     info.volume_type = KATA_DIRECT_VOLUME_TYPE.to_string();
     let read_only = get_mount_options(m.options()).iter().any(|o| o == "ro");
-    let volume = RawblockVolume::new(d, &m, &info, read_only, sid)
+    let volume = RawblockVolume::new(d, &m, &info, read_only, sid, discard_supported)
         .await
         .context("create rootfs upper volume")?;
 
