@@ -39,6 +39,7 @@ impl RawblockVolume {
         mount_info: &DirectVolumeMountInfo,
         read_only: bool,
         sid: &str,
+        discard_supported: bool,
     ) -> Result<Self> {
         let blkdev_info = get_block_device_info(d).await;
 
@@ -78,9 +79,12 @@ impl RawblockVolume {
                     false
                 }));
 
+        let discard_unmap = discard_unmap(mount_info, read_only, discard_supported)?;
+
         let block_config = BlockConfigModern {
             path_on_host: mount_info.device.clone(),
             is_readonly: read_only,
+            discard_unmap,
             driver_option: blkdev_info.block_device_driver,
             blkdev_aio: BlockDeviceAio::new(&blkdev_info.block_device_aio),
             num_queues: blkdev_info.num_queues,
@@ -114,6 +118,25 @@ impl RawblockVolume {
     }
 }
 
+const DIRECT_VOLUME_DISCARD_KEY: &str = "io.katacontainers.volume.discard";
+
+fn discard_unmap(
+    mount_info: &DirectVolumeMountInfo,
+    read_only: bool,
+    discard_supported: bool,
+) -> Result<bool> {
+    let unmap = match mount_info
+        .metadata
+        .get(DIRECT_VOLUME_DISCARD_KEY)
+        .map(String::as_str)
+    {
+        None | Some("ignore") => false,
+        Some("unmap") => true,
+        Some(other) => return Err(anyhow!("unsupported {DIRECT_VOLUME_DISCARD_KEY} {other:?}")),
+    };
+    Ok(unmap && discard_supported && !read_only)
+}
+
 #[async_trait]
 impl Volume for RawblockVolume {
     fn get_volume_mount(&self) -> Result<Vec<oci::Mount>> {
@@ -140,5 +163,93 @@ impl Volume for RawblockVolume {
 
     fn get_device_id(&self) -> Result<Option<String>> {
         Ok(Some(self.device_id.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_writable_volumes_asking_for_it_unmap_discards() {
+        struct TestData<'a> {
+            name: &'a str,
+            discard: Option<&'a str>,
+            read_only: bool,
+            discard_supported: bool,
+            unmap: bool,
+            err: bool,
+        }
+        let tests = [
+            TestData {
+                name: "unmap",
+                discard: Some("unmap"),
+                read_only: false,
+                discard_supported: true,
+                unmap: true,
+                err: false,
+            },
+            TestData {
+                name: "ignore",
+                discard: Some("ignore"),
+                read_only: false,
+                discard_supported: true,
+                unmap: false,
+                err: false,
+            },
+            TestData {
+                name: "no key",
+                discard: None,
+                read_only: false,
+                discard_supported: true,
+                unmap: false,
+                err: false,
+            },
+            TestData {
+                name: "read-only volume",
+                discard: Some("unmap"),
+                read_only: true,
+                discard_supported: true,
+                unmap: false,
+                err: false,
+            },
+            TestData {
+                name: "hypervisor without discard support",
+                discard: Some("unmap"),
+                read_only: false,
+                discard_supported: false,
+                unmap: false,
+                err: false,
+            },
+            TestData {
+                name: "invalid value",
+                discard: Some("on"),
+                read_only: false,
+                discard_supported: true,
+                unmap: false,
+                err: true,
+            },
+        ];
+
+        for (i, d) in tests.iter().enumerate() {
+            let mount_info = DirectVolumeMountInfo {
+                volume_type: KATA_DIRECT_VOLUME_TYPE.to_string(),
+                device: String::from("/dev/zd0"),
+                fs_type: String::from("ext4"),
+                metadata: d
+                    .discard
+                    .map(|v| (DIRECT_VOLUME_DISCARD_KEY.to_string(), v.to_string()))
+                    .into_iter()
+                    .collect(),
+                options: Vec::new(),
+            };
+            let result = discard_unmap(&mount_info, d.read_only, d.discard_supported);
+            let msg = format!("test[{}] {}: {:?}", i, d.name, result);
+            if d.err {
+                assert!(result.is_err(), "{}", msg);
+            } else {
+                assert_eq!(result.unwrap(), d.unmap, "{}", msg);
+            }
+        }
     }
 }
