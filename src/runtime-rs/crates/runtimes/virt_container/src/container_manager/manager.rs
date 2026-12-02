@@ -105,6 +105,23 @@ impl ContainerManager for VirtContainerManager {
         if config.container_id == self.sid
             && resource::vm_snapshot_volume::start_deferred(&self.sid)
         {
+            // Attach the pause rootfs disk anyway so the VM's disk layout
+            // (SCSI luns) matches the captured VM before the load.
+            let mut sp = spec.clone();
+            let annos = sp.annotations().clone().unwrap_or_default();
+            if let Some(root) = sp.root_mut() {
+                let _ = self
+                    .resource_manager
+                    .handler_rootfs(
+                        &config.container_id,
+                        root,
+                        &config.bundle,
+                        &config.rootfs_mounts,
+                        &annos,
+                    )
+                    .await
+                    .context("attach pause rootfs for snapshot device parity")?;
+            }
             info!(sl!(), "sandbox task create faked: VM snapshot load deferred");
             return Ok(PID {
                 pid: vmm_master_tid,
@@ -394,6 +411,17 @@ impl ContainerManager for VirtContainerManager {
     async fn start_process(&self, process: &ContainerProcess) -> Result<PID> {
         let containers = self.containers.read().await;
         let container_id = &process.container_id.container_id;
+        // Snapshot-restored sandbox task: its create was faked, so it is
+        // not in the map; it is already running inside the captured VM.
+        if container_id == &self.sid
+            && !containers.contains_key(container_id)
+            && resource::vm_snapshot_volume::start_deferred(&self.sid)
+        {
+            info!(sl!(), "sandbox task start faked: VM snapshot load deferred");
+            return Ok(PID {
+                pid: self.get_vmm_master_tid().await?,
+            });
+        }
         let c = containers
             .get(container_id)
             .ok_or_else(|| Error::ContainerNotFound(container_id.clone()))?;

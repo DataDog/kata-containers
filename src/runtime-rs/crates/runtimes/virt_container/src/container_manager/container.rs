@@ -192,6 +192,33 @@ impl Container {
         if let Some(hyp) = resource::vm_snapshot_volume::take_pending_load() {
             info!(sl!(), "loading deferred VM snapshot after rootfs attach");
             hyp.load_vm_snapshot().await.context("load vm snapshot")?;
+            // The captured agent is alive in the restored guest: connect now.
+            let address = hyp
+                .get_agent_socket()
+                .await
+                .context("get agent socket after snapshot load")?;
+            self.agent
+                .start(&address)
+                .await
+                .context("connect to restored agent")?;
+            info!(sl!(), "connected to restored agent");
+            // The skipped sandbox start work: cgroups and the guest network
+            // (the restored guest still holds the captured pod's interface).
+            self.resource_manager
+                .setup_after_start_vm()
+                .await
+                .context("setup device after snapshot load")?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .context("read host time")?;
+            self.agent
+                .set_guest_date_time(agent::SetGuestDateTimeRequest {
+                    sec: now.as_secs() as i64,
+                    usec: now.subsec_micros() as i64,
+                })
+                .await
+                .context("sync guest time")?;
+            info!(sl!(), "restored guest network and clock re-synced");
         }
 
         // handler volumes
