@@ -112,6 +112,57 @@ impl Container {
         })
     }
 
+    /// Load the VM snapshot armed for this sandbox, if its load was
+    /// deferred to this point: this container's rootfs disk is now attached,
+    /// so the VM's device tree matches the captured one, and its volumes are
+    /// about to need the restored agent.
+    ///
+    /// Loading resumes the VM, which brings back the captured agent, so the
+    /// sandbox start work that was skipped while the VM was paused happens
+    /// here: connect to the agent, re-apply cgroups and the guest network
+    /// (the restored guest still holds the captured pod's interface) and
+    /// re-sync the guest clock, which stopped at capture time.
+    async fn load_deferred_vm_snapshot(&self) -> Result<()> {
+        let Some(hypervisor) = resource::vm_snapshot_volume::take_pending_load() else {
+            return Ok(());
+        };
+
+        info!(sl!(), "loading deferred VM snapshot after rootfs attach");
+        hypervisor
+            .load_vm_snapshot()
+            .await
+            .context("load vm snapshot")?;
+
+        let address = hypervisor
+            .get_agent_socket()
+            .await
+            .context("get agent socket after snapshot load")?;
+        self.agent
+            .start(&address)
+            .await
+            .context("connect to restored agent")?;
+        info!(sl!(), "connected to restored agent");
+
+        self.resource_manager
+            .setup_after_start_vm()
+            .await
+            .context("setup device after snapshot load")?;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .context("read host time")?;
+        self.agent
+            .set_guest_date_time(agent::SetGuestDateTimeRequest {
+                sec: now.as_secs() as i64,
+                usec: now.subsec_micros() as i64,
+            })
+            .await
+            .context("sync guest time")?;
+        info!(sl!(), "restored guest network and clock re-synced");
+
+        Ok(())
+    }
+
     pub async fn create(&self, mut spec: oci::Spec) -> Result<()> {
         // process oci spec
         let mut inner = self.inner.write().await;
@@ -186,40 +237,7 @@ impl Container {
             .context("handler rootfs upper")?;
         self.resource_manager.handler_vm_snapshot(&mut spec).await;
 
-        // A deferred VM snapshot loads here: this container's rootfs disk
-        // is attached (device parity with the captured VM), and its volumes
-        // are about to need the restored agent. The load resumes the VM.
-        if let Some(hyp) = resource::vm_snapshot_volume::take_pending_load() {
-            info!(sl!(), "loading deferred VM snapshot after rootfs attach");
-            hyp.load_vm_snapshot().await.context("load vm snapshot")?;
-            // The captured agent is alive in the restored guest: connect now.
-            let address = hyp
-                .get_agent_socket()
-                .await
-                .context("get agent socket after snapshot load")?;
-            self.agent
-                .start(&address)
-                .await
-                .context("connect to restored agent")?;
-            info!(sl!(), "connected to restored agent");
-            // The skipped sandbox start work: cgroups and the guest network
-            // (the restored guest still holds the captured pod's interface).
-            self.resource_manager
-                .setup_after_start_vm()
-                .await
-                .context("setup device after snapshot load")?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .context("read host time")?;
-            self.agent
-                .set_guest_date_time(agent::SetGuestDateTimeRequest {
-                    sec: now.as_secs() as i64,
-                    usec: now.subsec_micros() as i64,
-                })
-                .await
-                .context("sync guest time")?;
-            info!(sl!(), "restored guest network and clock re-synced");
-        }
+        self.load_deferred_vm_snapshot().await?;
 
         // handler volumes
         let volumes = self
