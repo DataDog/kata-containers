@@ -10,7 +10,7 @@
 //! source when booting the VM.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use kata_types::mount::get_volume_mount_info;
 use oci_spec::runtime as oci;
@@ -82,6 +82,31 @@ pub fn start_deferred(sid: &str) -> bool {
         .as_ref()
         .map(|s| s == sid)
         .unwrap_or(false)
+}
+
+static PAUSE_EXIT: OnceLock<tokio::sync::watch::Sender<bool>> = OnceLock::new();
+
+fn pause_exit() -> &'static tokio::sync::watch::Sender<bool> {
+    PAUSE_EXIT.get_or_init(|| tokio::sync::watch::channel(false).0)
+}
+
+/// Wait until the faked (snapshot-restored) sandbox task is killed: it is
+/// not in the container map, so its exit is signalled here, letting
+/// StopPodSandbox observe the task exit and proceed with the VM teardown.
+pub async fn wait_pause_exit() {
+    let mut rx = pause_exit().subscribe();
+    let _ = rx.wait_for(|exited| *exited).await;
+}
+
+/// Mark the faked sandbox task as exited, releasing `wait_pause_exit`.
+pub fn mark_pause_exited() {
+    pause_exit().send_replace(true);
+}
+
+/// True once the faked sandbox task has been killed, so its synthetic state
+/// reports the task as stopped instead of running forever.
+pub fn pause_exited() -> bool {
+    *pause_exit().borrow()
 }
 
 /// Remove the snapshot volume's mounts from the container spec, so the guest
