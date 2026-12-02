@@ -125,6 +125,16 @@ COPY docker/containerd/config.d/20-kata-runtime.toml /kata-build/etc/containerd/
 # Kata backend registrations for the containerd-shim-multiruntime registry.
 COPY docker/containerd/backends.d/10-kata.toml /kata-build/etc/multiruntime/backends.d/10-kata.toml
 
+# Extension-release metadata so systemd accepts this image as a sysext and
+# confext. The NodeInstaller stages the image volume at /var/lib/extensions/kata
+# and /var/lib/confexts/kata; systemd requires an extension-release file whose
+# name equals the extension name inside each staged tree. It must live under
+# usr/ even for opt-only extensions.
+RUN mkdir -p /kata-build/usr/lib/extension-release.d \
+             /kata-build/etc/extension-release.d && \
+    printf 'ID=_any\nVERSION_ID=_any\n' > /kata-build/usr/lib/extension-release.d/extension-release.kata && \
+    printf 'ID=_any\nVERSION_ID=_any\n' > /kata-build/etc/extension-release.d/extension-release.kata
+
 # Stamp the image version into /opt/kata so the node-installer validation can
 # prove the /opt/kata bind-mounted on the host is THIS OCI image (not the
 # AMI-baked copy): the validation compares this file against the tag the kata
@@ -141,3 +151,5 @@ LABEL baseimage.isgbi="scratch"
 COPY --from=builder /kata-build/opt/kata /opt/kata
 COPY --from=builder /kata-build/etc/containerd /etc/containerd
 COPY --from=builder /kata-build/etc/multiruntime /etc/multiruntime
+COPY --from=builder /kata-build/usr /usr
+COPY --from=builder /kata-build/etc/extension-release.d /etc/extension-release.d
