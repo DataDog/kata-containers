@@ -119,6 +119,15 @@ COPY docker/containerd/config.d/10-override.toml /kata-build/opt/kata/conf/qemu/
 COPY docker/containerd/config.d/qemu-tapnet/10-override.toml /kata-build/opt/kata/conf/qemu-tapnet/config.d/10-override.toml
 COPY docker/containerd/config.d/qemu-jailnet/10-override.toml /kata-build/opt/kata/conf/qemu-jailnet/config.d/10-override.toml
 
+# Rootless QEMU needs runtime-rs's block-device FD handoff. The Go image must
+# retain its existing configuration, including for the multiruntime backends.
+COPY docker/containerd/config.d/20-qemu-hardening-rust.toml /tmp/20-qemu-hardening-rust.toml
+RUN if [ "$SHIM_BINARY" = "containerd-shim-kata-v2-rust" ]; then \
+        for variant in qemu qemu-tapnet qemu-jailnet; do \
+            cp /tmp/20-qemu-hardening-rust.toml "/kata-build/opt/kata/conf/${variant}/config.d/20-qemu-hardening-rust.toml"; \
+        done; \
+    fi
+
 # Copy containerd runtime dropin
 COPY docker/containerd/config.d/20-kata-runtime.toml /kata-build/etc/containerd/config.d/20-kata-runtime.toml
 
