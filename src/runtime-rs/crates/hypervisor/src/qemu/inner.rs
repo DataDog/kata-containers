@@ -17,15 +17,17 @@ use crate::{
 };
 
 use crate::utils::{
-    bytes_to_megs, check_unix_socket_path_len, create_dir_all_with_inherit_owner,
-    get_jailer_root, link_rootless_vmm_socket, megs_to_bytes, set_process_credentials,
-    uses_native_ccw_bus, vm_cleanup,
+    bytes_to_megs, check_unix_socket_path_len, create_dir_all_with_inherit_owner, get_jailer_root,
+    link_rootless_vmm_socket, megs_to_bytes, set_process_credentials, uses_native_ccw_bus,
+    vm_cleanup,
 };
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use kata_sys_util::netns::NetnsGuard;
-use kata_types::config::hypervisor::{RootlessUser, VIRTIO_BLK_CCW, VIRTIO_BLK_PCI, VmTemplateInfo};
+use kata_types::config::hypervisor::{
+    RootlessUser, VmTemplateInfo, VIRTIO_BLK_CCW, VIRTIO_BLK_PCI,
+};
 use kata_types::prefix_with_rootless_dir;
 use kata_types::rootless::is_rootless;
 use kata_types::{
@@ -629,8 +631,7 @@ impl QemuInner {
         if self.config.vm_template.full_snapshot {
             // The incoming load is tracked through the VM status, not
             // query-migrate (which reports the outgoing side).
-            let deadline = std::time::Instant::now()
-                + std::time::Duration::from_secs(60);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             loop {
                 let status = qmp
                     .query_status()
@@ -827,8 +828,7 @@ impl QemuInner {
             .context("failed to execute migration incoming")?;
 
         if self.config.vm_template.full_snapshot {
-            let deadline = std::time::Instant::now()
-                + std::time::Duration::from_secs(300);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
             loop {
                 let status = qmp
                     .query_status()
@@ -919,8 +919,7 @@ impl QemuInner {
 
         self.config.vm_template.full_snapshot = true;
         self.config.vm_template.boot_from_template = false;
-        self.config.vm_template.device_state_path =
-            state_path.to_string_lossy().into_owned();
+        self.config.vm_template.device_state_path = state_path.to_string_lossy().into_owned();
 
         self.pause_vm().context("pause vm for checkpoint")?;
         let result = self.save_vm().await.context("save vm state");
