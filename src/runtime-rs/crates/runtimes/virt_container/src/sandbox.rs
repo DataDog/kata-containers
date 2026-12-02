@@ -110,8 +110,9 @@ use crate::UNKNOWN_EXIT_STATUS;
 pub const SNAPSHOT_VOLUME_ANNOTATION: &str = "io.katacontainers.volume.vm-snapshot";
 
 /// Resolve the block device of a published snapshot volume: the CSI driver
-/// writes a direct-volume `mountInfo.json` keyed by the kubelet target path,
-/// which embeds the volume name.
+/// writes a direct-volume `mountInfo.json` in a directory named after the
+/// base64 of the kubelet target path, which ends in
+/// `volumes/kubernetes.io~csi/<volume name>/mount`.
 fn resolve_snapshot_device(volume_name: &str) -> Result<String> {
     use base64::Engine;
     let root = kata_types::mount::kata_direct_volume_root_path();
@@ -120,17 +121,26 @@ fn resolve_snapshot_device(volume_name: &str) -> Result<String> {
     {
         let entry = entry.context("read direct-volume entry")?;
         let name = entry.file_name();
-        let decoded = base64::engine::general_purpose::URL_SAFE
-            .decode(name.to_string_lossy().as_bytes())
-            .context("decode direct-volume entry name")?;
-        let target = String::from_utf8(decoded).context("decode direct-volume target path")?;
-        if !target.split('/').any(|seg| seg == volume_name) {
+        // Entries of other volume plugins are not base64 target paths, so a
+        // failed decode just means "not a CSI volume of this pod".
+        let Ok(decoded) =
+            base64::engine::general_purpose::URL_SAFE.decode(name.to_string_lossy().as_bytes())
+        else {
+            continue;
+        };
+        let Ok(target) = String::from_utf8(decoded) else {
+            continue;
+        };
+        if !is_csi_volume_target(&target, volume_name) {
             continue;
         }
         let info = kata_types::mount::get_volume_mount_info(&target)
             .with_context(|| format!("read mount info for volume {}", volume_name))?;
         if info.device.is_empty() {
-            continue;
+            return Err(anyhow!(
+                "snapshot volume {} is published without a device",
+                volume_name
+            ));
         }
         return Ok(info.device);
     }
@@ -138,6 +148,15 @@ fn resolve_snapshot_device(volume_name: &str) -> Result<String> {
         "no published snapshot volume named {}",
         volume_name
     ))
+}
+
+/// True when `target` is the kubelet mount target of the pod's CSI volume
+/// `volume_name`: ".../volumes/kubernetes.io~csi/<volume name>/mount".
+fn is_csi_volume_target(target: &str, volume_name: &str) -> bool {
+    let mut segments = target.rsplit('/');
+    segments.next() == Some("mount")
+        && segments.next() == Some(volume_name)
+        && segments.next() == Some("kubernetes.io~csi")
 }
 
 pub(crate) const VIRTCONTAINER: &str = "virt_container";
@@ -2971,6 +2990,27 @@ mod tests {
     use std::time::Duration;
 
     const NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn test_csi_volume_target_matches_only_the_named_volume_mount() {
+        let target =
+            "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~csi/vm-snap/mount".to_string();
+        assert!(is_csi_volume_target(&target, "vm-snap"));
+        // A different volume of the same pod.
+        assert!(!is_csi_volume_target(&target, "rootfs-upper"));
+        // The volume's metadata directory, not its mount.
+        assert!(!is_csi_volume_target(
+            "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~csi/vm-snap/vol_data.json",
+            "vm-snap"
+        ));
+        // Another volume plugin, and a bind source that merely contains the
+        // volume name as a path segment.
+        assert!(!is_csi_volume_target(
+            "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~empty-dir/vm-snap/mount",
+            "vm-snap"
+        ));
+        assert!(!is_csi_volume_target("/srv/vm-snap/mount", "vm-snap"));
+    }
 
     #[tokio::test]
     async fn test_sandbox_exit_reaches_a_waiter_that_subscribes_afterwards() {
