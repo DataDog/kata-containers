@@ -122,7 +122,10 @@ impl ContainerManager for VirtContainerManager {
                     .await
                     .context("attach pause rootfs for snapshot device parity")?;
             }
-            info!(sl!(), "sandbox task create faked: VM snapshot load deferred");
+            info!(
+                sl!(),
+                "sandbox task create faked: VM snapshot load deferred"
+            );
             return Ok(PID {
                 pid: vmm_master_tid,
             });

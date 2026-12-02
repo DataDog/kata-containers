@@ -115,8 +115,8 @@ pub const SNAPSHOT_VOLUME_ANNOTATION: &str = "io.katacontainers.volume.vm-snapsh
 fn resolve_snapshot_device(volume_name: &str) -> Result<String> {
     use base64::Engine;
     let root = kata_types::mount::kata_direct_volume_root_path();
-    for entry in std::fs::read_dir(&root)
-        .with_context(|| format!("read direct-volume root {:?}", root))?
+    for entry in
+        std::fs::read_dir(&root).with_context(|| format!("read direct-volume root {:?}", root))?
     {
         let entry = entry.context("read direct-volume entry")?;
         let name = entry.file_name();
@@ -134,7 +134,10 @@ fn resolve_snapshot_device(volume_name: &str) -> Result<String> {
         }
         return Ok(info.device);
     }
-    Err(anyhow!("no published snapshot volume named {}", volume_name))
+    Err(anyhow!(
+        "no published snapshot volume named {}",
+        volume_name
+    ))
 }
 
 pub(crate) const VIRTCONTAINER: &str = "virt_container";
@@ -1564,13 +1567,19 @@ impl Sandbox for VirtSandbox {
         {
             match resolve_snapshot_device(volume) {
                 Ok(device) => {
-                    info!(sl!(), "booting sandbox from VM snapshot volume {} at {}", volume, device);
+                    info!(
+                        sl!(),
+                        "booting sandbox from VM snapshot volume {} at {}", volume, device
+                    );
                     self.hypervisor.arm_vm_snapshot(&device).await?;
                     resource::vm_snapshot_volume::arm(id, &device);
                     resource::vm_snapshot_volume::defer_load(id, self.hypervisor.clone());
                 }
                 Err(e) => {
-                    warn!(sl!(), "VM snapshot volume {} unusable ({}), cold booting", volume, e);
+                    warn!(
+                        sl!(),
+                        "VM snapshot volume {} unusable ({}), cold booting", volume, e
+                    );
                 }
             }
         }
