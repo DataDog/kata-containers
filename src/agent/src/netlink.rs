@@ -105,7 +105,18 @@ impl Handle {
             None => {
                 self.set_link_mac_by_name(&iface.name, &iface.hwAddr)
                     .await?;
-                self.find_link(LinkFilter::Address(&iface.hwAddr)).await?
+                let link = self.find_link(LinkFilter::Address(&iface.hwAddr)).await?;
+                // The restored NIC still carries the template creator's
+                // addresses; a stale primary address would be picked as the
+                // source of every outgoing packet. Drop them before adding
+                // this pod's own.
+                let stale = self
+                    .list_addresses(AddressFilter::LinkIndex(link.index()))
+                    .await?;
+                for addr in stale {
+                    let _ = self.handle.address().del(addr.0).execute().await;
+                }
+                link
             }
         };
 
