@@ -65,11 +65,7 @@ pub fn defer_load(sid: &str, hypervisor: Arc<dyn Hypervisor>) {
 /// container whose create reaches the point between its rootfs attach and
 /// its volume handling.
 pub fn take_pending_load() -> Option<Arc<dyn Hypervisor>> {
-    LOAD_PENDING
-        .lock()
-        .unwrap()
-        .take()
-        .map(|p| p.hypervisor)
+    LOAD_PENDING.lock().unwrap().take().map(|p| p.hypervisor)
 }
 
 /// True when `sid`'s sandbox task create/start must be faked: the VM is
@@ -120,7 +116,11 @@ pub fn strip_mounts(sid: &str, spec: &mut oci::Spec) {
             .iter()
             .filter(|m| {
                 match get_volume_mount_info(
-                    m.source().as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default().as_str(),
+                    m.source()
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                        .as_str(),
                 ) {
                     Ok(info) => info.device != device,
                     Err(_) => true,
