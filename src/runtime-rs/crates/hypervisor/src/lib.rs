@@ -166,7 +166,7 @@ pub trait Hypervisor: std::fmt::Debug + Send + Sync {
     /// `device_path` instead of a cold boot. Must be called before start_vm.
     async fn arm_vm_snapshot(&self, device_path: &str) -> Result<()> {
         let _ = device_path;
-        Ok(())
+        Err(anyhow!("arm_vm_snapshot not supported by this hypervisor"))
     }
     /// Checkpoint the running VM's full state (RAM + devices) to `path`,
     /// leaving the VM running afterward. Backs containerd's Task.Checkpoint.
