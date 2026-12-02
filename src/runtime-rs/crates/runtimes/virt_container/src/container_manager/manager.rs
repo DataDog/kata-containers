@@ -202,9 +202,19 @@ impl ContainerManager for VirtContainerManager {
         match process.process_type {
             ProcessType::Container => {
                 let mut containers = self.containers.write().await;
-                let mut c = containers
-                    .remove(container_id)
-                    .ok_or_else(|| Error::ContainerNotFound(container_id.to_string()))?;
+                let Some(mut c) = containers.remove(container_id) else {
+                    // The snapshot-restored sandbox task is faked and never
+                    // entered the map: report its synthetic state so
+                    // containerd can finish the sandbox teardown.
+                    if container_id == &self.sid
+                        && resource::vm_snapshot_volume::start_deferred(&self.sid)
+                    {
+                        drop(containers);
+                        info!(sl!(), "sandbox task delete faked (snapshot-restored)");
+                        return self.state_process(process).await;
+                    }
+                    return Err(Error::ContainerNotFound(container_id.to_string()).into());
+                };
                 // Returning an error here blocks containerd from processing the exit
                 // and reaching sandbox teardown, so report the cleanup failure and continue.
                 if let Err(e) = c.finish_cleanup().await {
@@ -307,6 +317,16 @@ impl ContainerManager for VirtContainerManager {
         let c = match containers.get(container_id) {
             Some(c) => c,
             None => {
+                // Snapshot-restored sandbox task: its create was faked, so
+                // it is not in the map; release its parked wait.
+                if container_id == &self.sid
+                    && is_termination_signal(req.signal)
+                    && resource::vm_snapshot_volume::start_deferred(&self.sid)
+                {
+                    info!(sl!(), "sandbox task killed (snapshot-restored)");
+                    resource::vm_snapshot_volume::mark_pause_exited();
+                    return Ok(());
+                }
                 // Container already removed - this is OK for SIGKILL/SIGTERM
                 if is_termination_signal(req.signal) {
                     warn!(
@@ -373,12 +393,13 @@ impl ContainerManager for VirtContainerManager {
             && resource::vm_snapshot_volume::start_deferred(&self.sid)
         {
             info!(logger, "sandbox task wait parked (snapshot-restored)");
-            // Park the wait: the restored sandbox task's exit surfaces with
-            // the VM exit, which reaps the whole task service.
-            let (tx, mut rx) = tokio::sync::watch::channel(());
-            std::mem::forget(tx);
-            while rx.changed().await.is_ok() {}
-            return Ok(ProcessExitStatus::new());
+            // The faked sandbox task is not in the container map: its exit
+            // is signalled by kill_process (StopPodSandbox).
+            resource::vm_snapshot_volume::wait_pause_exit().await;
+            let mut status = ProcessExitStatus::new();
+            status.update_exit_code(137);
+            info!(logger, "sandbox task exited (snapshot-restored)");
+            return Ok(status);
         }
 
         let containers = self.containers.read().await;
@@ -463,7 +484,12 @@ impl ContainerManager for VirtContainerManager {
         if let Some(c) = containers.get(container_id) {
             c.state_process(process).await.context("state process")
         } else if container_id == &self.sid {
-            let vmm_pid = self.get_vmm_master_tid().await?;
+            let vmm_pid = self.get_vmm_master_tid().await.unwrap_or_default();
+            // A snapshot-restored sandbox task is faked, so report it as
+            // stopped once killed: a permanently running state would make
+            // containerd retry the stop until it gives up.
+            let stopped = resource::vm_snapshot_volume::start_deferred(&self.sid)
+                && resource::vm_snapshot_volume::pause_exited();
             Ok(ProcessStateInfo {
                 container_id: self.sid.clone(),
                 exec_id: String::new(),
@@ -473,8 +499,12 @@ impl ContainerManager for VirtContainerManager {
                 stdout: None,
                 stderr: None,
                 terminal: false,
-                status: ProcessStatus::Running,
-                exit_status: 0,
+                status: if stopped {
+                    ProcessStatus::Stopped
+                } else {
+                    ProcessStatus::Running
+                },
+                exit_status: if stopped { 137 } else { 0 },
                 exited_at: None,
             })
         } else {
