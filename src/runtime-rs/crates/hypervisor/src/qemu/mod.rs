@@ -51,10 +51,6 @@ impl Qemu {
         }
     }
 
-    pub async fn arm_vm_snapshot_inner(&self, device_path: &str) -> Result<()> {
-        self.inner.write().await.arm_vm_snapshot(device_path)
-    }
-
     pub async fn set_hypervisor_config(&self, config: HypervisorConfig) {
         let mut inner = self.inner.write().await;
         inner.set_hypervisor_config(config)
@@ -64,7 +60,8 @@ impl Qemu {
 #[async_trait]
 impl Hypervisor for Qemu {
     async fn arm_vm_snapshot(&self, device_path: &str) -> Result<()> {
-        self.arm_vm_snapshot_inner(device_path).await
+        self.inner.write().await.arm_vm_snapshot(device_path);
+        Ok(())
     }
 
     async fn prepare_vm(
