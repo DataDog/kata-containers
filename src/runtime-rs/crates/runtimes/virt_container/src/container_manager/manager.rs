@@ -102,7 +102,7 @@ impl VirtContainerManager {
     /// faked and it never enters the container map: the lifecycle calls
     /// below answer for it instead of looking it up.
     fn is_faked_sandbox_task(&self, container_id: &str) -> bool {
-        container_id == self.sid && resource::vm_snapshot_volume::start_deferred(&self.sid)
+        container_id == self.sid && resource::vm_snapshot_volume::is_restoring(&self.sid)
     }
 }
 

@@ -1591,8 +1591,7 @@ impl Sandbox for VirtSandbox {
                         "booting sandbox from VM snapshot volume {} at {}", volume, device
                     );
                     self.hypervisor.arm_vm_snapshot(&device).await?;
-                    resource::vm_snapshot_volume::arm(id, &device);
-                    resource::vm_snapshot_volume::defer_load(id, self.hypervisor.clone());
+                    resource::vm_snapshot_volume::arm(id, &device, self.hypervisor.clone());
                 }
                 Err(e) => {
                     warn!(
@@ -1727,7 +1726,7 @@ impl Sandbox for VirtSandbox {
         // only reachable once the load resumes the VM at the first workload
         // container create. Skip the whole agent bring-up (and the sandbox
         // creation RPCs) for it.
-        if resource::vm_snapshot_volume::start_deferred(id) {
+        if resource::vm_snapshot_volume::is_restoring(id) {
             info!(sl!(), "sandbox agent bring-up deferred with snapshot load");
             inner.state = SandboxState::Running;
             inner.created_at = Some(std::time::SystemTime::now());
