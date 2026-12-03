@@ -8498,7 +8498,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "awaitgroup",
- "base64 0.22.1",
  "cfg_aliases",
  "common",
  "containerd-shim-protos",
