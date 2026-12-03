@@ -57,6 +57,11 @@ pub(crate) struct ResourceManagerInner {
     toml_config: Arc<TomlConfig>,
     agent: Arc<dyn Agent>,
     hypervisor: Arc<dyn Hypervisor>,
+    /// Full-VM restore of this sandbox, if it boots from a snapshot (see
+    /// `arm_vm_restore`): the migration load is deferred to the first
+    /// container create, and the captured sandbox (pause) task is answered
+    /// locally instead of in the guest.
+    vm_restore: std::sync::Mutex<Option<VmRestore>>,
     device_manager: Arc<RwLock<DeviceManager>>,
     network: Option<Arc<dyn Network>>,
     /// Whether the registered network's endpoints were attached. A created
@@ -166,6 +171,7 @@ impl ResourceManagerInner {
         };
         Ok(Self {
             sid: sid.to_string(),
+            vm_restore: std::sync::Mutex::new(None),
             toml_config,
             agent,
             hypervisor,
@@ -640,10 +646,6 @@ impl ResourceManagerInner {
             discard_supported,
         )
         .await
-    }
-
-    pub fn handler_vm_snapshot(&self, spec: &mut oci::Spec) {
-        crate::vm_snapshot_volume::strip_mounts(&self.sid, spec);
     }
 
     pub async fn handler_devices(
@@ -1455,6 +1457,7 @@ impl Persist for ResourceManagerInner {
         Ok(Self {
             sid: resource_args.sid,
             agent: resource_args.agent,
+            vm_restore: std::sync::Mutex::new(None),
             hypervisor: resource_args.hypervisor,
             device_manager,
             // The endpoints the state recorded, for cleanup to bind
@@ -1769,6 +1772,177 @@ mod tests {
             LinuxDeviceType::B,
             MAJOR,
             MINOR
+        ));
+    }
+}
+
+/// State of the one sandbox this shim restores from a full VM snapshot
+/// (armed from the pod annotation naming the CSI volume that holds it).
+struct VmRestore {
+    /// Block device holding the QEMU migration stream.
+    device: String,
+    /// The VM waiting with its incoming migration deferred, taken by the
+    /// container create that performs the load.
+    pending_load: Option<Arc<dyn Hypervisor>>,
+    /// Exit of the captured sandbox task, which no container map holds.
+    pause_exit: tokio::sync::watch::Sender<bool>,
+}
+
+impl ResourceManagerInner {
+    /// Boot this sandbox from the full VM snapshot published as the CSI
+    /// volume `volume_name`, with the migration load deferred until the
+    /// container device tree matches the captured one. `volume_name` must
+    /// name a published direct volume; the caller decides what a failure
+    /// means (normally a cold boot).
+    pub async fn arm_vm_restore(&self, volume_name: &str) -> Result<()> {
+        let device = resolve_direct_volume_device(volume_name)?;
+        self.hypervisor.arm_vm_snapshot(&device).await?;
+        *self.vm_restore.lock().unwrap() = Some(VmRestore {
+            device,
+            pending_load: Some(self.hypervisor.clone()),
+            pause_exit: tokio::sync::watch::channel(false).0,
+        });
+        Ok(())
+    }
+
+    /// True while this sandbox boots from a snapshot, so its sandbox task
+    /// create/start/kill/wait are answered without the guest.
+    pub fn is_restoring(&self) -> bool {
+        self.vm_restore.lock().unwrap().is_some()
+    }
+
+    /// Take the deferred load: the hypervisor to load the snapshot on, for
+    /// the first container create that reaches the point between its rootfs
+    /// attach and its volume handling.
+    pub fn take_pending_load(&self) -> Option<Arc<dyn Hypervisor>> {
+        self.vm_restore
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|r| r.pending_load.take())
+    }
+
+    /// Subscribe to the captured sandbox task's exit, which no container
+    /// map holds: the exit is signalled by its kill (StopPodSandbox),
+    /// releasing the waiters and letting the sandbox teardown proceed.
+    /// The receiver parks without any lock held.
+    pub fn subscribe_pause_exit(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        self.vm_restore
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.pause_exit.subscribe())
+    }
+
+    /// Mark the captured sandbox task as exited, releasing `wait_pause_exit`.
+    pub fn mark_pause_exit(&self) {
+        if let Some(r) = self.vm_restore.lock().unwrap().as_ref() {
+            r.pause_exit.send_replace(true);
+        }
+    }
+
+    /// True once the captured sandbox task has been killed, so its synthetic
+    /// state reports it stopped instead of running forever.
+    pub fn pause_exited(&self) -> bool {
+        self.vm_restore
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| *r.pause_exit.borrow())
+            .unwrap_or(false)
+    }
+
+    /// Remove the snapshot volume's mounts from the container spec, so the
+    /// guest never sees the device holding the migration stream.
+    pub fn strip_vm_snapshot_mounts(&self, spec: &mut oci::Spec) {
+        let Some(device) = self
+            .vm_restore
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.device.clone())
+        else {
+            return;
+        };
+        let Some(mounts) = spec.mounts() else {
+            return;
+        };
+        let kept: Vec<_> = mounts
+            .iter()
+            .filter(|m| {
+                m.source()
+                    .as_ref()
+                    .and_then(|s| {
+                        kata_types::mount::get_volume_mount_info(&s.to_string_lossy()).ok()
+                    })
+                    .map(|info| info.device != device)
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect();
+        spec.set_mounts(Some(kept));
+    }
+}
+
+/// Resolve the block device of a published direct volume by name: the CSI
+/// driver writes a `mountInfo.json` in a directory named after the base64 of
+/// the kubelet target path, which ends in
+/// `volumes/kubernetes.io~csi/<volume name>/mount`.
+fn resolve_direct_volume_device(volume_name: &str) -> Result<String> {
+    use base64::Engine;
+    let root = kata_types::mount::kata_direct_volume_root_path();
+    for entry in
+        std::fs::read_dir(&root).with_context(|| format!("read direct-volume root {root:?}"))?
+    {
+        let name = entry.context("read direct-volume entry")?.file_name();
+        // Entries of other volume plugins are not base64 target paths, so a
+        // failed decode just means "not a CSI volume of this pod".
+        let Ok(decoded) =
+            base64::engine::general_purpose::URL_SAFE.decode(name.to_string_lossy().as_bytes())
+        else {
+            continue;
+        };
+        let Ok(target) = String::from_utf8(decoded) else {
+            continue;
+        };
+        if !is_csi_volume_target(&target, volume_name) {
+            continue;
+        }
+        let info = kata_types::mount::get_volume_mount_info(&target)
+            .with_context(|| format!("read mount info for volume {volume_name}"))?;
+        if info.device.is_empty() {
+            anyhow::bail!("volume {volume_name} is published without a device");
+        }
+        return Ok(info.device);
+    }
+    anyhow::bail!("no published snapshot volume named {volume_name}")
+}
+
+/// True when `target` is the kubelet mount target of the pod's CSI volume
+/// `volume_name`: ".../volumes/kubernetes.io~csi/<volume name>/mount".
+fn is_csi_volume_target(target: &str, volume_name: &str) -> bool {
+    let mut segments = target.rsplit('/');
+    segments.next() == Some("mount")
+        && segments.next() == Some(volume_name)
+        && segments.next() == Some("kubernetes.io~csi")
+}
+
+#[cfg(test)]
+mod vm_restore_tests {
+    use super::is_csi_volume_target;
+
+    #[test]
+    fn csi_volume_target_matches_only_the_named_volume_mount() {
+        let target = "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~csi/vm-snap/mount";
+        assert!(is_csi_volume_target(target, "vm-snap"));
+        assert!(!is_csi_volume_target(target, "rootfs-upper"));
+        assert!(!is_csi_volume_target(
+            "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~csi/vm-snap/vol_data.json",
+            "vm-snap"
+        ));
+        assert!(!is_csi_volume_target(
+            "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~empty-dir/vm-snap/mount",
+            "vm-snap"
         ));
     }
 }

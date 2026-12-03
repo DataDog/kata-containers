@@ -247,9 +247,38 @@ impl ResourceManager {
         inner.handler_rootfs_upper(spec).await
     }
 
-    pub async fn handler_vm_snapshot(&self, spec: &mut oci::Spec) {
-        let inner = self.inner.read().await;
-        inner.handler_vm_snapshot(spec)
+    pub async fn arm_vm_restore(&self, volume_name: &str) -> anyhow::Result<()> {
+        self.inner.read().await.arm_vm_restore(volume_name).await
+    }
+
+    pub async fn is_restoring(&self) -> bool {
+        self.inner.read().await.is_restoring()
+    }
+
+    pub async fn take_pending_load(&self) -> Option<Arc<dyn hypervisor::Hypervisor>> {
+        self.inner.read().await.take_pending_load()
+    }
+
+    pub async fn wait_pause_exit(&self) {
+        // Subscribe under the lock, then park without it: the wait lasts
+        // the pod's lifetime and must not pin the manager (setup work on
+        // the container-create path takes the write lock).
+        let rx = { self.inner.read().await.subscribe_pause_exit() };
+        if let Some(mut rx) = rx {
+            let _ = rx.wait_for(|exited| *exited).await;
+        }
+    }
+
+    pub async fn mark_pause_exit(&self) {
+        self.inner.read().await.mark_pause_exit();
+    }
+
+    pub async fn pause_exited(&self) -> bool {
+        self.inner.read().await.pause_exited()
+    }
+
+    pub async fn strip_vm_snapshot_mounts(&self, spec: &mut oci::Spec) {
+        self.inner.read().await.strip_vm_snapshot_mounts(spec);
     }
 
     pub async fn handler_devices(

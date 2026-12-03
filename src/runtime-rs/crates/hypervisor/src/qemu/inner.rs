@@ -608,12 +608,10 @@ impl QemuInner {
 
     async fn boot_from_template(&mut self) -> Result<()> {
         if self.defer_snapshot_load {
-            // The device tree of the captured VM includes the workload
-            // container's disks, which are only attached when its container
-            // is created — after the sandbox task starts. Keep the VM paused
-            // with the deferred -incoming channel; Sandbox start skips the
-            // load and the first non-sandbox container create triggers
-            // load_vm_snapshot() once the disks match.
+            // The captured device tree includes the workload container's
+            // disks, attached only at its container create — after the
+            // sandbox task starts. Keep the VM paused; the first workload
+            // container create performs the load once the disks match.
             info!(sl!(), "snapshot load deferred until container create");
             return Ok(());
         }
@@ -769,9 +767,8 @@ impl QemuInner {
         qmp.qmp_stop().context("pause vm")
     }
 
-    /// Load the deferred VM snapshot and resume the VM. Called when the
-    /// container device tree matches the captured one (the first
-    /// non-sandbox container create).
+    /// Load the deferred VM snapshot and resume the VM, once the container
+    /// device tree matches the captured one.
     pub(crate) async fn load_vm_snapshot(&mut self) -> Result<()> {
         self.defer_snapshot_load = false;
         self.load_incoming_state().await?;
@@ -779,8 +776,8 @@ impl QemuInner {
     }
 
     /// Feed the template/snapshot state into the VM's pending -incoming
-    /// channel and wait for the load to finish. The guest lands paused, so
-    /// the caller decides when to resume it.
+    /// channel and wait for it: the guest lands paused, and the caller
+    /// decides when to resume it.
     async fn load_incoming_state(&mut self) -> Result<()> {
         let full_snapshot = self.config.vm_template.full_snapshot;
         let state_path = self.config.vm_template.device_state_path.clone();
@@ -791,9 +788,7 @@ impl QemuInner {
             .context("failed to get QMP connection to load VM state")?;
 
         let uri = if full_snapshot {
-            // Full mapped-ram snapshot: a single sparse file (or block
-            // device) holding RAM and device state, loaded through the
-            // seekable file channel.
+            // Full snapshot: RAM + device state in one seekable stream.
             qmp.set_mapped_ram_capability()
                 .context("failed to set mapped-ram capability")?;
             format!("file:{}", state_path)
@@ -808,8 +803,8 @@ impl QemuInner {
 
         if full_snapshot {
             // The incoming load is tracked through the VM status: the VM
-            // leaves "inmigrate" once the state is in. query-migrate
-            // describes the outgoing side and stays empty here.
+            // leaves "inmigrate" once the state is in (query-migrate
+            // describes the outgoing side and stays empty here).
             let deadline = std::time::Instant::now() + SNAPSHOT_LOAD_TIMEOUT;
             while qmp
                 .query_status()
@@ -835,9 +830,8 @@ impl QemuInner {
         Ok(())
     }
 
-    /// Boot this VM from the full snapshot held on `device_path` instead of
-    /// a cold boot: the load itself is deferred until the captured device
-    /// tree is reproduced (see load_vm_snapshot).
+    /// Boot this VM from the full snapshot on `device_path` instead of a
+    /// cold boot; the load itself is deferred (see load_vm_snapshot).
     pub(crate) fn arm_vm_snapshot(&mut self, device_path: &str) {
         self.config.vm_template = VmTemplateInfo {
             boot_to_be_template: false,
@@ -884,17 +878,10 @@ impl QemuInner {
         Ok(())
     }
 
-    /// Checkpoint the running VM to `path`: pause, save full VM state
-    /// (mapped-ram), then resume. This implements "live"/forensic checkpoint
-    /// semantics (the sandbox keeps running), matching the model behind
-    /// Kubernetes KEP-2008 / containerd Task.Checkpoint. The sandbox always
-    /// resumes, even if the save itself failed.
-    ///
-    /// `path` is a directory, like the checkpoint image dirs CRIU/runc use;
-    /// the caller (containerd CRI packaging, the sandbox checkpointer)
-    /// consumes whatever lands inside it. The VM state itself is a single
-    /// sparse file, "vm-state.qemu", because QEMU's file: channel writes
-    /// exactly one seekable stream.
+    /// Checkpoint the running VM to `path` as a single VMStateFile: pause,
+    /// save (mapped-ram), resume — live/forensic checkpoint semantics, as
+    /// behind containerd Task.Checkpoint. The VM always resumes, even if
+    /// the save failed.
     pub(crate) async fn checkpoint_vm(&mut self, path: &str) -> Result<()> {
         let dir = std::path::Path::new(path);
         std::fs::create_dir_all(dir).context("create checkpoint dir")?;

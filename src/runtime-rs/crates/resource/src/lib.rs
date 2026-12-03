@@ -27,7 +27,6 @@ pub mod rootfs;
 pub mod share_fs;
 pub mod volume;
 pub use manager::ResourceManager;
-pub use volume::vm_snapshot as vm_snapshot_volume;
 pub mod cdi_devices;
 pub mod coco_data;
 pub mod cpu_mem;
