@@ -13,3 +13,5 @@ debug_console_enabled = false
 
 [runtime]
 static_sandbox_resource_mgmt=true
+shared_fs = "none"
+sandbox_bind_mounts = ["/etc/datadog-agent"]
