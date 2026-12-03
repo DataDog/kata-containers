@@ -1779,8 +1779,10 @@ mod tests {
 /// State of the one sandbox this shim restores from a full VM snapshot
 /// (armed from the pod annotation naming the CSI volume that holds it).
 struct VmRestore {
-    /// Block device holding the QEMU migration stream.
-    device: String,
+    /// Kubelet mount target of the snapshot volume, whose device holds the
+    /// migration stream; mounts of it are stripped from container specs so
+    /// the guest never sees the raw stream device.
+    target: String,
     /// The VM waiting with its incoming migration deferred, taken by the
     /// container create that performs the load.
     pending_load: Option<Arc<dyn Hypervisor>>,
@@ -1795,10 +1797,10 @@ impl ResourceManagerInner {
     /// name a published direct volume; the caller decides what a failure
     /// means (normally a cold boot).
     pub async fn arm_vm_restore(&self, volume_name: &str) -> Result<()> {
-        let device = resolve_direct_volume_device(volume_name)?;
+        let (target, device) = find_snapshot_volume(volume_name)?;
         self.hypervisor.arm_vm_snapshot(&device).await?;
         *self.vm_restore.lock().unwrap() = Some(VmRestore {
-            device,
+            target,
             pending_load: Some(self.hypervisor.clone()),
             pause_exit: tokio::sync::watch::channel(false).0,
         });
@@ -1855,12 +1857,12 @@ impl ResourceManagerInner {
     /// Remove the snapshot volume's mounts from the container spec, so the
     /// guest never sees the device holding the migration stream.
     pub fn strip_vm_snapshot_mounts(&self, spec: &mut oci::Spec) {
-        let Some(device) = self
+        let Some(target) = self
             .vm_restore
             .lock()
             .unwrap()
             .as_ref()
-            .map(|r| r.device.clone())
+            .map(|r| r.target.clone())
         else {
             return;
         };
@@ -1872,10 +1874,7 @@ impl ResourceManagerInner {
             .filter(|m| {
                 m.source()
                     .as_ref()
-                    .and_then(|s| {
-                        kata_types::mount::get_volume_mount_info(&s.to_string_lossy()).ok()
-                    })
-                    .map(|info| info.device != device)
+                    .map(|s| s.to_string_lossy() != target)
                     .unwrap_or(true)
             })
             .cloned()
@@ -1884,65 +1883,76 @@ impl ResourceManagerInner {
     }
 }
 
-/// Resolve the block device of a published direct volume by name: the CSI
-/// driver writes a `mountInfo.json` in a directory named after the base64 of
-/// the kubelet target path, which ends in
-/// `volumes/kubernetes.io~csi/<volume name>/mount`.
-fn resolve_direct_volume_device(volume_name: &str) -> Result<String> {
+/// Find the published snapshot volume named `volume_name` and return its
+/// kubelet mount target and block device. The CSI driver names each volume
+/// it publishes in the direct-volume metadata, so the search reads the
+/// volume records rather than guessing their paths; the entry name is the
+/// base64 of the mount target, decoded only for the matched one.
+fn find_snapshot_volume(volume_name: &str) -> Result<(String, String)> {
     use base64::Engine;
     let root = kata_types::mount::kata_direct_volume_root_path();
-    for entry in
-        std::fs::read_dir(&root).with_context(|| format!("read direct-volume root {root:?}"))?
-    {
-        let name = entry.context("read direct-volume entry")?.file_name();
-        // Entries of other volume plugins are not base64 target paths, so a
-        // failed decode just means "not a CSI volume of this pod".
-        let Ok(decoded) =
-            base64::engine::general_purpose::URL_SAFE.decode(name.to_string_lossy().as_bytes())
+    for entry in std::fs::read_dir(&root).with_context(|| format!("read {root:?}"))? {
+        let dir = entry.context("read entry")?.path();
+        let Ok(info) = std::fs::read_to_string(dir.join("mountInfo.json")) else {
+            continue;
+        };
+        let Ok(info) = serde_json::from_str::<kata_types::mount::DirectVolumeMountInfo>(&info)
         else {
             continue;
         };
-        let Ok(target) = String::from_utf8(decoded) else {
-            continue;
-        };
-        if !is_csi_volume_target(&target, volume_name) {
+        if info.metadata.get("volumeName") != Some(&volume_name.to_string()) {
             continue;
         }
-        let info = kata_types::mount::get_volume_mount_info(&target)
-            .with_context(|| format!("read mount info for volume {volume_name}"))?;
-        if info.device.is_empty() {
-            anyhow::bail!("volume {volume_name} is published without a device");
-        }
-        return Ok(info.device);
+        let device = info.device;
+        anyhow::ensure!(!device.is_empty(), "volume {volume_name} has no device");
+        let name = dir.file_name().context("volume dir name")?;
+        let target = base64::engine::general_purpose::URL_SAFE
+            .decode(name.to_string_lossy().as_bytes())
+            .context("decode the volume's mount target")?;
+        let target = String::from_utf8(target).context("mount target is not utf-8")?;
+        return Ok((target, device));
     }
     anyhow::bail!("no published snapshot volume named {volume_name}")
 }
 
-/// True when `target` is the kubelet mount target of the pod's CSI volume
-/// `volume_name`: ".../volumes/kubernetes.io~csi/<volume name>/mount".
-fn is_csi_volume_target(target: &str, volume_name: &str) -> bool {
-    let mut segments = target.rsplit('/');
-    segments.next() == Some("mount")
-        && segments.next() == Some(volume_name)
-        && segments.next() == Some("kubernetes.io~csi")
-}
-
 #[cfg(test)]
 mod vm_restore_tests {
-    use super::is_csi_volume_target;
+    use super::find_snapshot_volume;
+    use kata_types::mount::{
+        add_volume_mount_info, kata_direct_volume_root_path, DirectVolumeMountInfo,
+    };
+    use std::collections::HashMap;
+
+    // Direct-volume entries live under a fixed root, so the tests write
+    // their records there and clean up after themselves.
+    fn root() -> std::path::PathBuf {
+        kata_direct_volume_root_path()
+    }
+
+    fn publish(target: &str, name: &str, device: &str) {
+        let mut metadata = HashMap::new();
+        metadata.insert("volumeName".to_string(), name.to_string());
+        add_volume_mount_info(
+            target,
+            &DirectVolumeMountInfo {
+                volume_type: "directvol".to_string(),
+                device: device.to_string(),
+                metadata,
+                ..Default::default()
+            },
+        )
+        .expect("publish mount info");
+    }
 
     #[test]
-    fn csi_volume_target_matches_only_the_named_volume_mount() {
-        let target = "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~csi/vm-snap/mount";
-        assert!(is_csi_volume_target(target, "vm-snap"));
-        assert!(!is_csi_volume_target(target, "rootfs-upper"));
-        assert!(!is_csi_volume_target(
-            "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~csi/vm-snap/vol_data.json",
-            "vm-snap"
-        ));
-        assert!(!is_csi_volume_target(
-            "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~empty-dir/vm-snap/mount",
-            "vm-snap"
-        ));
+    fn finds_the_named_volume_and_decodes_its_target() {
+        std::fs::create_dir_all(root()).expect("create root");
+        publish("/tmp/other-target", "rootfs-upper", "/dev/zvol/other");
+        publish("/tmp/vm-snap-target", "vm-snap", "/dev/zvol/snap");
+        let (target, device) = find_snapshot_volume("vm-snap").expect("find the volume");
+        assert_eq!(target, "/tmp/vm-snap-target");
+        assert_eq!(device, "/dev/zvol/snap");
+        assert!(find_snapshot_volume("absent").is_err());
+        std::fs::remove_dir_all(root()).expect("clean up");
     }
 }
