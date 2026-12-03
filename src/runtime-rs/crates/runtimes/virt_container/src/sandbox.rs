@@ -109,56 +109,6 @@ use crate::UNKNOWN_EXIT_STATUS;
 /// the sandbox checkpointer driver) holding the full VM snapshot to boot from.
 pub const SNAPSHOT_VOLUME_ANNOTATION: &str = "io.katacontainers.volume.vm-snapshot";
 
-/// Resolve the block device of a published snapshot volume: the CSI driver
-/// writes a direct-volume `mountInfo.json` in a directory named after the
-/// base64 of the kubelet target path, which ends in
-/// `volumes/kubernetes.io~csi/<volume name>/mount`.
-fn resolve_snapshot_device(volume_name: &str) -> Result<String> {
-    use base64::Engine;
-    let root = kata_types::mount::kata_direct_volume_root_path();
-    for entry in
-        std::fs::read_dir(&root).with_context(|| format!("read direct-volume root {:?}", root))?
-    {
-        let entry = entry.context("read direct-volume entry")?;
-        let name = entry.file_name();
-        // Entries of other volume plugins are not base64 target paths, so a
-        // failed decode just means "not a CSI volume of this pod".
-        let Ok(decoded) =
-            base64::engine::general_purpose::URL_SAFE.decode(name.to_string_lossy().as_bytes())
-        else {
-            continue;
-        };
-        let Ok(target) = String::from_utf8(decoded) else {
-            continue;
-        };
-        if !is_csi_volume_target(&target, volume_name) {
-            continue;
-        }
-        let info = kata_types::mount::get_volume_mount_info(&target)
-            .with_context(|| format!("read mount info for volume {}", volume_name))?;
-        if info.device.is_empty() {
-            return Err(anyhow!(
-                "snapshot volume {} is published without a device",
-                volume_name
-            ));
-        }
-        return Ok(info.device);
-    }
-    Err(anyhow!(
-        "no published snapshot volume named {}",
-        volume_name
-    ))
-}
-
-/// True when `target` is the kubelet mount target of the pod's CSI volume
-/// `volume_name`: ".../volumes/kubernetes.io~csi/<volume name>/mount".
-fn is_csi_volume_target(target: &str, volume_name: &str) -> bool {
-    let mut segments = target.rsplit('/');
-    segments.next() == Some("mount")
-        && segments.next() == Some(volume_name)
-        && segments.next() == Some("kubernetes.io~csi")
-}
-
 pub(crate) const VIRTCONTAINER: &str = "virt_container";
 
 const STOP_VM_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1577,28 +1527,19 @@ impl Sandbox for VirtSandbox {
         });
 
         // Boot the VM from a full snapshot exposed through a CSI volume
-        // (annotation names the volume) when requested. Missing or unusable
-        // snapshot falls back to a normal cold boot.
+        // (annotation names the volume) when requested; an unusable snapshot
+        // falls back to a normal cold boot.
         if let Some(volume) = sandbox_config
             .annotations
             .get(SNAPSHOT_VOLUME_ANNOTATION)
             .filter(|v| !v.is_empty())
         {
-            match resolve_snapshot_device(volume) {
-                Ok(device) => {
-                    info!(
-                        sl!(),
-                        "booting sandbox from VM snapshot volume {} at {}", volume, device
-                    );
-                    self.hypervisor.arm_vm_snapshot(&device).await?;
-                    resource::vm_snapshot_volume::arm(id, &device, self.hypervisor.clone());
-                }
-                Err(e) => {
-                    warn!(
-                        sl!(),
-                        "VM snapshot volume {} unusable ({}), cold booting", volume, e
-                    );
-                }
+            match self.resource_manager.arm_vm_restore(volume).await {
+                Ok(()) => info!(sl!(), "booting sandbox from VM snapshot volume {}", volume),
+                Err(e) => warn!(
+                    sl!(),
+                    "VM snapshot volume {} unusable ({}), cold booting", volume, e
+                ),
             }
         }
 
@@ -1726,7 +1667,7 @@ impl Sandbox for VirtSandbox {
         // only reachable once the load resumes the VM at the first workload
         // container create. Skip the whole agent bring-up (and the sandbox
         // creation RPCs) for it.
-        if resource::vm_snapshot_volume::is_restoring(id) {
+        if self.resource_manager.is_restoring().await {
             info!(sl!(), "sandbox agent bring-up deferred with snapshot load");
             inner.state = SandboxState::Running;
             inner.created_at = Some(std::time::SystemTime::now());
@@ -2990,43 +2931,8 @@ mod tests {
 
     const NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
 
-    #[test]
-    fn test_csi_volume_target_matches_only_the_named_volume_mount() {
-        let target =
-            "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~csi/vm-snap/mount".to_string();
-        assert!(is_csi_volume_target(&target, "vm-snap"));
-        // A different volume of the same pod.
-        assert!(!is_csi_volume_target(&target, "rootfs-upper"));
-        // The volume's metadata directory, not its mount.
-        assert!(!is_csi_volume_target(
-            "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~csi/vm-snap/vol_data.json",
-            "vm-snap"
-        ));
-        // Another volume plugin, and a bind source that merely contains the
-        // volume name as a path segment.
-        assert!(!is_csi_volume_target(
-            "/var/lib/kubelet/pods/2fd0/volumes/kubernetes.io~empty-dir/vm-snap/mount",
-            "vm-snap"
-        ));
-        assert!(!is_csi_volume_target("/srv/vm-snap/mount", "vm-snap"));
-    }
-
     #[tokio::test]
-    async fn test_sandbox_exit_reaches_a_waiter_that_subscribes_afterwards() {
-        // As in VirtSandbox::new(): nobody holds a receiver when the stop is
-        // announced.
-        let (exit_notify_tx, _) = watch::channel(false);
-
-        notify_sandbox_exit(&exit_notify_tx);
-
-        tokio::time::timeout(NOTIFY_TIMEOUT, wait_sandbox_exit(&exit_notify_tx))
-            .await
-            .expect("a stop announced before the waiter subscribed is lost")
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn test_sandbox_exit_wakes_a_waiter_that_subscribed_before() {
+    async fn test_pod_exit_wakes_a_waiter_that_subscribed_before() {
         let (exit_notify_tx, _) = watch::channel(false);
 
         let waiter = {

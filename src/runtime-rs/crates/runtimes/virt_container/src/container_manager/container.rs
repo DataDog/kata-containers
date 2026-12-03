@@ -123,7 +123,7 @@ impl Container {
     /// (the restored guest still holds the captured pod's interface) and
     /// re-sync the guest clock, which stopped at capture time.
     async fn load_deferred_vm_snapshot(&self) -> Result<()> {
-        let Some(hypervisor) = resource::vm_snapshot_volume::take_pending_load() else {
+        let Some(hypervisor) = self.resource_manager.take_pending_load().await else {
             return Ok(());
         };
 
@@ -235,7 +235,9 @@ impl Container {
             .handler_rootfs_upper(&mut spec)
             .await
             .context("handler rootfs upper")?;
-        self.resource_manager.handler_vm_snapshot(&mut spec).await;
+        self.resource_manager
+            .strip_vm_snapshot_mounts(&mut spec)
+            .await;
 
         self.load_deferred_vm_snapshot().await?;
 
