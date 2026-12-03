@@ -17,7 +17,6 @@ pub mod utils;
 pub mod direct_volume;
 use crate::volume::{direct_volume::is_direct_volume, share_fs_volume::VolumeManager};
 pub mod direct_volumes;
-pub mod vm_snapshot;
 pub use block_emptydir_volume::EphemeralDiskInfo;
 
 use std::{sync::Arc, vec::Vec};
