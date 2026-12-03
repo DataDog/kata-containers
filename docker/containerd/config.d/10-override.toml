@@ -13,12 +13,5 @@ debug_console_enabled = false
 
 [runtime]
 static_sandbox_resource_mgmt=true
-# No host-guest shared filesystem: no virtiofsd, no vhost-user-fs device in the
-# QEMU command line. Pod files reach the guest through the agent (CopyFile) and
-# nydus images as raw NBD block devices (the nydusNbd snapshotter mode routes
-# the kata runtimes through the nydus-nbd instance). Required for full-VM
-# snapshot/restore, which cannot replay vhost-user backend state — and only
-# valid there: every rootfs, including the pinned pause image, must be
-# block-backed.
 shared_fs = "none"
 sandbox_bind_mounts = ["/etc/datadog-agent"]

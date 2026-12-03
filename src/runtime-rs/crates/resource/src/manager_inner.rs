@@ -628,7 +628,18 @@ impl ResourceManagerInner {
         &self,
         spec: &mut oci::Spec,
     ) -> Result<Option<Arc<dyn Volume>>> {
-        crate::rootfs::rootfs_upper::claim(self.device_manager.as_ref(), &self.sid, spec).await
+        let discard_supported = self
+            .hypervisor
+            .capabilities()
+            .await?
+            .is_block_device_discard_supported();
+        crate::rootfs::rootfs_upper::claim(
+            self.device_manager.as_ref(),
+            &self.sid,
+            spec,
+            discard_supported,
+        )
+        .await
     }
 
     pub async fn handler_devices(
