@@ -122,10 +122,31 @@ impl Container {
     /// here: connect to the agent, re-apply cgroups and the guest network
     /// (the restored guest still holds the captured pod's interface) and
     /// re-sync the guest clock, which stopped at capture time.
-    async fn load_deferred_vm_snapshot(&self) -> Result<()> {
+    async fn load_deferred_vm_snapshot(&self, spec: &oci::Spec) -> Result<()> {
         let Some(hypervisor) = self.resource_manager.take_pending_load().await else {
             return Ok(());
         };
+
+        // The migration stream re-opens every shared path by name once it
+        // loads, so make the whole share tree exist first: the pause paths
+        // the captured agent had created inside the pause rootfs, and every
+        // manifest entry from the restoring pod's own kubelet volume
+        // directories. Kubelet creates the pod's files around the sandbox,
+        // so this is the first point where they can be relied on. The pod
+        // UID the kubelet sources are rewritten by is the CRI sandbox UID
+        // of this spec's annotations.
+        if let Err(e) = self.resource_manager.stage_pause_share_paths().await {
+            warn!(sl!(), "failed to stage pause share paths: {:?}", e);
+        }
+        let pod_uid = spec
+            .annotations()
+            .as_ref()
+            .and_then(|a| a.get(kata_types::annotations::cri_containerd::SANDBOX_UID_LABEL_KEY))
+            .cloned()
+            .unwrap_or_default();
+        if let Err(e) = self.resource_manager.stage_share_manifest(&pod_uid).await {
+            warn!(sl!(), "failed to stage the share manifest: {:?}", e);
+        }
 
         info!(sl!(), "loading deferred VM snapshot after rootfs attach");
         hypervisor
@@ -239,7 +260,7 @@ impl Container {
             .strip_vm_snapshot_mounts(&mut spec)
             .await;
 
-        self.load_deferred_vm_snapshot().await?;
+        self.load_deferred_vm_snapshot(&spec).await?;
 
         // handler volumes
         let volumes = self

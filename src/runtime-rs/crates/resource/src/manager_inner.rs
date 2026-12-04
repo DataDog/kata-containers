@@ -1788,6 +1788,9 @@ struct VmRestore {
     pending_load: Option<Arc<dyn Hypervisor>>,
     /// Exit of the captured sandbox task, which no container map holds.
     pause_exit: tokio::sync::watch::Sender<bool>,
+    /// The captured sandbox's share manifest, staged by the faked pause
+    /// create (see stage_share_manifest).
+    share_manifest: Option<crate::share_fs::manifest::ShareManifest>,
 }
 
 impl ResourceManagerInner {
@@ -1796,15 +1799,144 @@ impl ResourceManagerInner {
     /// container device tree matches the captured one. `volume_name` must
     /// name a published direct volume; the caller decides what a failure
     /// means (normally a cold boot).
-    pub async fn arm_vm_restore(&self, volume_name: &str) -> Result<()> {
-        let (target, device) = find_snapshot_volume(volume_name)?;
+    pub async fn arm_vm_restore(&self, volume_name: &str, pod_uid: Option<&str>) -> Result<()> {
+        let (target, device, metadata) = find_snapshot_volume(volume_name)?;
+        let manifest = match metadata.get(crate::share_fs::manifest::SHARE_MANIFEST_METADATA_KEY) {
+            Some(raw) => Some(crate::share_fs::manifest::ShareManifest::parse(raw)?),
+            None => {
+                info!(
+                    sl!(),
+                    "snapshot volume has no share manifest; shared files stay as captured"
+                );
+                None
+            }
+        };
         self.hypervisor.arm_vm_snapshot(&device).await?;
         *self.vm_restore.lock().unwrap() = Some(VmRestore {
             target,
             pending_load: Some(self.hypervisor.clone()),
             pause_exit: tokio::sync::watch::channel(false).0,
+            share_manifest: manifest,
         });
         Ok(())
+    }
+
+    /// Pre-stage every manifest entry at its stable name, from the restoring
+    /// pod's own kubelet volume directories, so virtiofsd can re-open the
+    /// paths when the migration stream loads: at that point no container
+    /// create has shared them yet. Called from the faked pause create, after
+    /// the sandbox share tree (including its read-only view) exists and
+    /// before the deferred load.
+    pub async fn stage_share_manifest(&self, pod_uid: &str) -> Result<()> {
+        let manifest = {
+            let guard = self.vm_restore.lock().unwrap();
+            match guard.as_ref().and_then(|r| r.share_manifest.clone()) {
+                Some(manifest) => manifest,
+                None => return Ok(()),
+            }
+        };
+        self.stage_share_entries(&manifest, pod_uid).await
+    }
+
+    async fn stage_share_entries(
+        &self,
+        manifest: &crate::share_fs::manifest::ShareManifest,
+        pod_uid: &str,
+    ) -> Result<()> {
+        let mut staged = std::collections::HashSet::new();
+        for entry in &manifest.entries {
+            if !staged.insert(entry.name.clone()) {
+                continue; // Several containers may share one entry.
+            }
+            // A source that stays missing costs its inode an EIO in the
+            // restored guest but must not take the remaining entries with
+            // it, so isolate each entry's failures.
+            if let Err(e) = self.stage_share_entry(entry, pod_uid).await {
+                warn!(sl!(), "skipped share entry {}: {:?}", entry.name, e);
+            }
+        }
+        Ok(())
+    }
+
+    async fn stage_share_entry(
+        &self,
+        entry: &crate::share_fs::manifest::ShareManifestEntry,
+        pod_uid: &str,
+    ) -> Result<()> {
+        use crate::share_fs::{do_get_host_path, path_is_mounted};
+        use kata_sys_util::mount;
+
+        let source = entry.resolve_source(pod_uid, &self.sid)?;
+        // Kubelet creates the pod's directories concurrently with the
+        // sandbox: a source can be a few steps behind this create, so wait
+        // briefly before giving up on the entry.
+        let mut found = std::fs::metadata(&source).is_ok();
+        for _ in 0..50 {
+            if found {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            found = std::fs::metadata(&source).is_ok();
+        }
+        anyhow::ensure!(found, "manifest source {source} is missing");
+
+        let host_path = do_get_host_path(&entry.name, &self.sid, "", true, false);
+        if path_is_mounted(&host_path) {
+            return Ok(()); // Already pre-staged by an earlier entry.
+        }
+        mount::bind_mount_unchecked(
+            &source,
+            &host_path,
+            entry.readonly,
+            nix::mount::MsFlags::MS_SLAVE,
+        )
+        .with_context(|| format!("stage {} from {}", entry.name, source))?;
+        if entry.readonly {
+            let ro_path = do_get_host_path(&entry.name, &self.sid, "", true, true);
+            mount::bind_remount(ro_path, true).context("remount the staged share ro")?;
+        }
+        info!(
+            sl!(),
+            "staged share entry {} from {} (ro={})", entry.name, source, entry.readonly
+        );
+        Ok(())
+    }
+
+    /// Recreate the paths the guest agent had made inside the pause rootfs
+    /// (/proc, /dev, /sys mounts and the /etc/resolv.conf bind) on the share
+    /// the faked pause create set up, so virtiofsd re-opens them.
+    pub async fn stage_pause_share_paths(&self) -> Result<()> {
+        use crate::rootfs::ROOTFS;
+        let rootfs = crate::share_fs::do_get_host_path(ROOTFS, &self.sid, "sandbox", false, false);
+        let share_root = std::path::Path::new(&rootfs);
+        if !share_root.is_dir() {
+            // The pause rootfs is block-backed: nothing was shared.
+            return Ok(());
+        }
+        for dir in ["proc", "dev", "sys", "etc"] {
+            let path = share_root.join(dir);
+            if !path.exists() {
+                std::fs::create_dir(&path)
+                    .with_context(|| format!("create pause share path {path:?}"))?;
+            }
+        }
+        let resolv = share_root.join("etc/resolv.conf");
+        if !resolv.exists() {
+            std::fs::File::create(&resolv)
+                .with_context(|| format!("create pause share path {resolv:?}"))?;
+        }
+        Ok(())
+    }
+
+    /// Write the share manifest next to the VM state the hypervisor is about
+    /// to checkpoint, so the checkpointer publishes it with the snapshot.
+    pub async fn write_share_manifest(&self, dir: &Path) -> Result<()> {
+        let manifest = self.volume_resource.share_manifest().await;
+        std::fs::write(
+            dir.join(crate::share_fs::manifest::SHARE_MANIFEST_FILE),
+            serde_json::to_string(&manifest).context("encode the share manifest")?,
+        )
+        .context("write the share manifest")
     }
 
     /// True while this sandbox boots from a snapshot, so its sandbox task
@@ -1884,11 +2016,11 @@ impl ResourceManagerInner {
 }
 
 /// Find the published snapshot volume named `volume_name` and return its
-/// kubelet mount target and block device. The CSI driver names each volume
+/// kubelet mount target, block device and direct-volume metadata. The CSI driver names each volume
 /// it publishes in the direct-volume metadata, so the search reads the
 /// volume records rather than guessing their paths; the entry name is the
 /// base64 of the mount target, decoded only for the matched one.
-fn find_snapshot_volume(volume_name: &str) -> Result<(String, String)> {
+fn find_snapshot_volume(volume_name: &str) -> Result<(String, String, HashMap<String, String>)> {
     use base64::Engine;
     let root = kata_types::mount::kata_direct_volume_root_path();
     for entry in std::fs::read_dir(&root).with_context(|| format!("read {root:?}"))? {
@@ -1910,7 +2042,7 @@ fn find_snapshot_volume(volume_name: &str) -> Result<(String, String)> {
             .decode(name.to_string_lossy().as_bytes())
             .context("decode the volume's mount target")?;
         let target = String::from_utf8(target).context("mount target is not utf-8")?;
-        return Ok((target, device));
+        return Ok((target, device, info.metadata));
     }
     anyhow::bail!("no published snapshot volume named {volume_name}")
 }
@@ -1949,7 +2081,7 @@ mod vm_restore_tests {
         std::fs::create_dir_all(root()).expect("create root");
         publish("/tmp/other-target", "rootfs-upper", "/dev/zvol/other");
         publish("/tmp/vm-snap-target", "vm-snap", "/dev/zvol/snap");
-        let (target, device) = find_snapshot_volume("vm-snap").expect("find the volume");
+        let (target, device, _) = find_snapshot_volume("vm-snap").expect("find the volume");
         assert_eq!(target, "/tmp/vm-snap-target");
         assert_eq!(device, "/dev/zvol/snap");
         assert!(find_snapshot_volume("absent").is_err());
