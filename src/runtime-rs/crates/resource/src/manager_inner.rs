@@ -1926,7 +1926,7 @@ mod vm_restore_tests {
     // Direct-volume entries live under a fixed root, so the tests write
     // their records there and clean up after themselves.
     fn root() -> std::path::PathBuf {
-        kata_direct_volume_root_path()
+        kata_direct_volume_root_path().into()
     }
 
     fn publish(target: &str, name: &str, device: &str) {
