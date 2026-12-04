@@ -49,6 +49,11 @@ pub trait Volume: Send + Sync {
     fn get_storage(&self) -> Result<Vec<agent::Storage>>;
     fn get_device_id(&self) -> Result<Option<String>>;
     async fn cleanup(&self, device_manager: &RwLock<DeviceManager>) -> Result<()>;
+    /// The entry this volume contributed to the sandbox share manifest:
+    /// None for volumes that do not share a host path over virtio-fs.
+    fn share_manifest_entry(&self) -> Option<crate::share_fs::manifest::ShareManifestEntry> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -72,6 +77,20 @@ impl VolumeResource {
         Self {
             inner: Arc::new(RwLock::new(VolumeResourceInner::default())),
             volume_manager: Arc::new(VolumeManager::new()),
+        }
+    }
+
+    /// Manifest of everything this sandbox shared over virtio-fs, for the
+    /// checkpointer to publish with a VM snapshot.
+    pub async fn share_manifest(&self) -> crate::share_fs::manifest::ShareManifest {
+        let inner = self.inner.read().await;
+        crate::share_fs::manifest::ShareManifest {
+            version: crate::share_fs::manifest::SHARE_MANIFEST_VERSION,
+            entries: inner
+                .volumes
+                .iter()
+                .filter_map(|v| v.share_manifest_entry())
+                .collect(),
         }
     }
 

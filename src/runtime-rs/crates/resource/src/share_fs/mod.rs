@@ -5,6 +5,7 @@
 //
 //
 
+pub mod manifest;
 mod nydus;
 
 mod share_virtio_fs;
@@ -18,6 +19,7 @@ pub use nydus::nydus_client::NydusClient;
 pub use nydus::nydus_daemon::{Nydusd, NydusdConfig};
 mod utils;
 use tokio::sync::Mutex;
+pub(crate) use utils::path_is_mounted;
 pub use utils::{
     do_get_guest_path, do_get_guest_share_path, do_get_host_path, get_host_rw_shared_path,
 };
