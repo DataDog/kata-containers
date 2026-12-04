@@ -133,6 +133,13 @@ impl ContainerManager for VirtContainerManager {
                     .await
                     .context("attach pause rootfs for snapshot device parity")?;
             }
+            // The captured agent had created /proc, /dev, /sys and
+            // /etc/resolv.conf inside the pause rootfs over the share; the
+            // captured virtiofsd state references them, so recreate the
+            // paths on the share this attach just created.
+            if let Err(e) = self.resource_manager.stage_pause_share_paths().await {
+                warn!(sl!(), "failed to stage pause share paths: {:?}", e);
+            }
             info!(
                 sl!(),
                 "sandbox task create faked: VM snapshot load deferred"

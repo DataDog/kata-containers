@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::collections::HashMap;
 use std::sync::Arc;
+use std::{collections::HashMap, path::Path};
 
 use agent::{Agent, Storage};
 use anyhow::{Context, Result};
@@ -247,8 +247,27 @@ impl ResourceManager {
         inner.handler_rootfs_upper(spec).await
     }
 
-    pub async fn arm_vm_restore(&self, volume_name: &str) -> anyhow::Result<()> {
-        self.inner.read().await.arm_vm_restore(volume_name).await
+    pub async fn arm_vm_restore(
+        &self,
+        volume_name: &str,
+        pod_uid: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.inner
+            .read()
+            .await
+            .arm_vm_restore(volume_name, pod_uid)
+            .await
+    }
+
+    /// See [ResourceManagerInner::stage_pause_share_paths].
+    pub async fn stage_pause_share_paths(&self) -> Result<()> {
+        self.inner.read().await.stage_pause_share_paths().await
+    }
+
+    /// Write the sandbox's share manifest into `dir`, next to the VM state a
+    /// checkpoint writes there.
+    pub async fn write_share_manifest(&self, dir: &Path) -> Result<()> {
+        self.inner.read().await.write_share_manifest(dir).await
     }
 
     pub async fn is_restoring(&self) -> bool {

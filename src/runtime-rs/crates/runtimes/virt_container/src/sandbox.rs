@@ -109,6 +109,10 @@ use crate::UNKNOWN_EXIT_STATUS;
 /// the sandbox checkpointer driver) holding the full VM snapshot to boot from.
 pub const SNAPSHOT_VOLUME_ANNOTATION: &str = "io.katacontainers.volume.vm-snapshot";
 
+/// Pod UID annotation the CRI sets on the sandbox spec; kubelet's volume
+/// directories for the restoring pod live under it.
+pub const POD_UID_ANNOTATION: &str = "io.kubernetes.pod.uid";
+
 pub(crate) const VIRTCONTAINER: &str = "virt_container";
 
 const STOP_VM_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1534,7 +1538,11 @@ impl Sandbox for VirtSandbox {
             .get(SNAPSHOT_VOLUME_ANNOTATION)
             .filter(|v| !v.is_empty())
         {
-            match self.resource_manager.arm_vm_restore(volume).await {
+            let pod_uid = sandbox_config
+                .annotations
+                .get(POD_UID_ANNOTATION)
+                .map(String::as_str);
+            match self.resource_manager.arm_vm_restore(volume, pod_uid).await {
                 Ok(()) => info!(sl!(), "booting sandbox from VM snapshot volume {}", volume),
                 Err(e) => warn!(
                     sl!(),
@@ -2352,6 +2360,16 @@ impl Sandbox for VirtSandbox {
     }
 
     async fn checkpoint(&self, path: &str) -> Result<()> {
+        // Publish what this sandbox shared over virtio-fs alongside the VM
+        // state, so a restore can pre-stage the same share entries before
+        // the migration load (see arm_vm_restore).
+        if let Err(e) = self
+            .resource_manager
+            .write_share_manifest(std::path::Path::new(path))
+            .await
+        {
+            warn!(sl!(), "failed to write the share manifest: {:?}", e);
+        }
         self.hypervisor
             .checkpoint_vm(path)
             .await

@@ -70,6 +70,8 @@ pub(crate) struct ShareFsVolume {
     source_path: Option<String>,
     // Record the container ID
     container_id: String,
+    // The share manifest entry this volume recorded (virtio-fs shares only).
+    manifest_entry: Option<crate::share_fs::manifest::ShareManifestEntry>,
     // Retain release state so retries do not consume another container's reference.
     released: Mutex<Option<Release>>,
 }
@@ -449,6 +451,7 @@ impl ShareFsVolume {
             volume_manager: Some(volume_manager.clone()),
             source_path: Some(source_path.clone()),
             container_id: cid.to_string(),
+            manifest_entry: None,
             released: Mutex::new(None),
         };
 
@@ -556,7 +559,7 @@ impl ShareFsVolume {
                     } else {
                         mounted_info.rw_ref_count += 1;
                     }
-                    mounted_info_set.insert(source_path.clone(), mounted_info);
+                    mounted_info_set.insert(source_path.clone(), mounted_info.clone());
 
                     let mut oci_mount = oci::Mount::default();
                     oci_mount.set_destination(m.destination().clone());
@@ -565,6 +568,18 @@ impl ShareFsVolume {
                     oci_mount.set_options(m.options().clone());
 
                     volume.mount = Some(oci_mount);
+                    // The share reused an existing mount, so the manifest
+                    // must record the name actually in use, not this
+                    // volume's own (deduplicated) name.
+                    volume.manifest_entry = Some(crate::share_fs::manifest::ShareManifestEntry {
+                        name: mounted_info
+                            .file_name()
+                            .context("get the reused share name")?,
+                        cname: cname.to_string(),
+                        destination: m.destination().display().to_string(),
+                        source: source_path.clone(),
+                        readonly,
+                    });
                 } else {
                     // Not mounted ever
                     let mount_result = share_fs_mount
@@ -597,6 +612,13 @@ impl ShareFsVolume {
                     oci_mount.set_options(m.options().clone());
 
                     volume.mount = Some(oci_mount);
+                    volume.manifest_entry = Some(crate::share_fs::manifest::ShareManifestEntry {
+                        name: file_name.clone(),
+                        cname: cname.to_string(),
+                        destination: m.destination().display().to_string(),
+                        source: source_path.clone(),
+                        readonly,
+                    });
                 }
             }
         }
@@ -706,6 +728,10 @@ impl Volume for ShareFsVolume {
 
     fn get_storage(&self) -> Result<Vec<agent::Storage>> {
         Ok(self.storages.clone())
+    }
+
+    fn share_manifest_entry(&self) -> Option<crate::share_fs::manifest::ShareManifestEntry> {
+        self.manifest_entry.clone()
     }
 
     async fn cleanup(&self, _device_manager: &RwLock<DeviceManager>) -> Result<()> {

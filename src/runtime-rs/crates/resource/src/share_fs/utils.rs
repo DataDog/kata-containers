@@ -33,6 +33,13 @@ pub(crate) fn ensure_dir_exist(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// True when a mount exists at exactly `path` (mountinfo lookup). Used to
+/// keep a restore's pre-staged shares from being stacked by the container
+/// creates that share the same volumes later.
+pub(crate) fn path_is_mounted(path: &str) -> bool {
+    mount::get_linux_mount_info(path).is_ok()
+}
+
 /// Bind mount the original path to the runtime directory.
 pub(crate) fn share_to_guest(
     // absolute path for source
@@ -46,6 +53,13 @@ pub(crate) fn share_to_guest(
     is_rafs: bool,
 ) -> Result<String> {
     let host_dest = do_get_host_path(target, sid, cid, is_volume, false);
+    // A snapshot restore pre-stages every manifest entry before the
+    // migration load; the container create that owns this volume later
+    // reaches this point again. The pre-staged mount is already the one
+    // this share would create, so skip instead of stacking a second bind.
+    if path_is_mounted(&host_dest) {
+        return Ok(do_get_guest_path(target, cid, is_volume, is_rafs));
+    }
     mount::bind_mount_unchecked(source, &host_dest, readonly, MsFlags::MS_SLAVE)
         .with_context(|| format!("failed to bind mount {} to {}", source, host_dest))?;
 
