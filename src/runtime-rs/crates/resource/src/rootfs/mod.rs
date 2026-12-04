@@ -82,6 +82,10 @@ impl RootFsResource {
         rootfs_mounts: &[Mount],
         annotations: &HashMap<String, String>,
     ) -> Result<Arc<dyn Rootfs>> {
+        // The pause container's ID is the sandbox ID, which differs for every
+        // pod: give its shared rootfs a fixed name so a VM restored from a
+        // snapshot finds it again (virtiofsd find-paths).
+        let share_cid = if cid == sid { "sandbox" } else { cid };
         match rootfs_mounts {
             // if rootfs_mounts is empty
             [] => {
@@ -90,7 +94,7 @@ impl RootFsResource {
                     Ok(Arc::new(
                         share_fs_rootfs::ShareFsRootfs::new(
                             share_fs,
-                            cid,
+                            share_cid,
                             root.path().display().to_string().as_str(),
                             None,
                         )
@@ -179,7 +183,7 @@ impl RootFsResource {
                         Arc::new(
                             share_fs_rootfs::ShareFsRootfs::new(
                                 share_fs,
-                                cid,
+                                share_cid,
                                 bundle_path,
                                 Some(layer),
                             )
