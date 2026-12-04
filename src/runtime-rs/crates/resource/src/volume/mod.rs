@@ -189,6 +189,12 @@ impl VolumeResource {
                         share_fs,
                         m,
                         cid,
+                        // The pause container has no name: key it as "sandbox".
+                        &if cid == sid {
+                            "sandbox".to_string()
+                        } else {
+                            kata_types::k8s::container_name(spec)
+                        },
                         read_only,
                         ctx.agent.clone(),
                         self.volume_manager.clone(),
