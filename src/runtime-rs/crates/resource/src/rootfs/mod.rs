@@ -84,8 +84,27 @@ impl RootFsResource {
     ) -> Result<Arc<dyn Rootfs>> {
         // The pause container's ID is the sandbox ID, which differs for every
         // pod: give its shared rootfs a fixed name so a VM restored from a
-        // snapshot finds it again (virtiofsd find-paths).
-        let share_cid = if cid == sid { "sandbox" } else { cid };
+        // snapshot finds it again (virtiofsd find-paths). The workload
+        // rootfs shared over virtio-fs (a plain overlay or a nydusd FUSE
+        // mount) gets the same treatment keyed by container name, so the
+        // restoring pod's own create re-creates it at the same path before
+        // the deferred migration load; a same-name container restart would
+        // bind over the previous share, which the volume path's source
+        // dedupe does not guard against.
+        let cname = annotations
+            .get(kata_types::annotations::cri_containerd::CONTAINER_NAME_LABEL_KEY)
+            .or_else(|| {
+                annotations.get(kata_types::annotations::crio::CONTAINER_NAME_LABEL_KEY)
+            })
+            .map(|n| n.replace('/', "_"))
+            .unwrap_or_default();
+        let share_cid = if cid == sid {
+            "sandbox".to_string()
+        } else if cname.is_empty() {
+            cid.to_string()
+        } else {
+            cname
+        };
         match rootfs_mounts {
             // if rootfs_mounts is empty
             [] => {
@@ -94,7 +113,7 @@ impl RootFsResource {
                     Ok(Arc::new(
                         share_fs_rootfs::ShareFsRootfs::new(
                             share_fs,
-                            share_cid,
+                            &share_cid,
                             root.path().display().to_string().as_str(),
                             None,
                         )
@@ -183,7 +202,7 @@ impl RootFsResource {
                         Arc::new(
                             share_fs_rootfs::ShareFsRootfs::new(
                                 share_fs,
-                                share_cid,
+                                &share_cid,
                                 bundle_path,
                                 Some(layer),
                             )
