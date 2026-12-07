@@ -76,7 +76,7 @@ impl Snapshot {
             .unwrap_or(false)
     }
 
-    fn strip_snapshot_mounts(&self, spec: &mut oci::Spec) {
+    pub(crate) fn strip_snapshot_mounts(&self, spec: &mut oci::Spec) {
         let Some(target) = self
             .state
             .lock()
@@ -88,6 +88,65 @@ impl Snapshot {
         };
         if let Some(mounts) = spec.mounts_mut() {
             mounts.retain(|m| m.source().as_deref() != Some(Path::new(&target)));
+        }
+    }
+
+    pub(crate) fn prepare_shared_rootfs_mountpoints(&self, sid: &str, cid: &str, spec: &oci::Spec) {
+        if !self.is_active() {
+            return;
+        }
+        use resource::share_fs;
+        if cid == sid {
+            let _ = std::fs::create_dir_all(
+                share_fs::get_host_rw_shared_path(sid).join("passthrough/watchable"),
+            );
+            let rootfs = share_fs::do_get_host_path("rootfs", sid, "sandbox", false, false);
+            let share_root = Path::new(&rootfs);
+            if !share_root.is_dir() {
+                return;
+            }
+            for dir in ["proc", "dev", "sys", "etc"] {
+                let _ = std::fs::create_dir(share_root.join(dir));
+            }
+            let resolv = share_root.join("etc/resolv.conf");
+            if !resolv.exists() {
+                let _ = std::fs::File::create(&resolv);
+            }
+            return;
+        }
+        let cname = kata_types::k8s::container_name(spec).replace('/', "_");
+        let share_cid = if cname.is_empty() { cid } else { &cname };
+        let rootfs = share_fs::do_get_host_path("rootfs", sid, share_cid, false, false);
+        let share_root = Path::new(&rootfs);
+        if !share_root.is_dir() {
+            return;
+        }
+        for m in spec.mounts().as_deref().unwrap_or_default() {
+            let Some(src) = m.source() else { continue };
+            let Ok(meta) = std::fs::metadata(src) else {
+                continue;
+            };
+            let dest = m.destination().to_string_lossy();
+            let rel = dest.trim_start_matches('/');
+            if rel.is_empty() || rel.split('/').any(|c| c == "..") {
+                continue;
+            }
+            let rel = rel
+                .strip_prefix("var/run/")
+                .map(|r| format!("run/{r}"))
+                .unwrap_or_else(|| rel.to_string());
+            let target = share_root.join(rel);
+            if target.symlink_metadata().is_ok() {
+                continue;
+            }
+            if meta.is_dir() {
+                let _ = std::fs::create_dir_all(&target);
+            } else {
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::File::create(&target);
+            }
         }
     }
 

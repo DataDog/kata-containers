@@ -53,7 +53,7 @@ use crate::{
 };
 
 pub(crate) struct ResourceManagerInner {
-    sid: String,
+    pub(crate) sid: String,
     toml_config: Arc<TomlConfig>,
     agent: Arc<dyn Agent>,
     hypervisor: Arc<dyn Hypervisor>,
@@ -63,7 +63,7 @@ pub(crate) struct ResourceManagerInner {
     /// network is registered before its attach so a save can record it, and
     /// the network rescan must not take such a network for a configured one.
     network_applied: bool,
-    share_fs: Option<Arc<dyn ShareFs>>,
+    pub(crate) share_fs: Option<Arc<dyn ShareFs>>,
     nydus_share_fs: Option<Arc<dyn NydusShareFs>>,
 
     pub rootfs_resource: RootFsResource,
