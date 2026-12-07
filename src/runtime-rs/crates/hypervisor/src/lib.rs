@@ -162,20 +162,14 @@ pub trait Hypervisor: std::fmt::Debug + Send + Sync {
     async fn get_agent_socket(&self) -> Result<String>;
     async fn disconnect(&self);
     async fn hypervisor_config(&self) -> HypervisorConfig;
-    /// Arm the VM to boot from a full mapped-ram snapshot stored at
-    /// `device_path` instead of a cold boot. Must be called before start_vm.
     async fn arm_vm_snapshot(&self, device_path: &str) -> Result<()> {
         let _ = device_path;
         Err(anyhow!("arm_vm_snapshot not supported by this hypervisor"))
     }
-    /// Checkpoint the running VM's full state (RAM + devices) to `path`,
-    /// leaving the VM running afterward. Backs containerd's Task.Checkpoint.
     async fn checkpoint_vm(&self, path: &str) -> Result<()> {
         let _ = path;
         Err(anyhow!("checkpoint_vm not supported by this hypervisor"))
     }
-    /// Load a deferred VM snapshot (see arm_vm_snapshot) once the container
-    /// device tree matches the captured one, and resume the VM.
     async fn load_vm_snapshot(&self) -> Result<()> {
         Err(anyhow!("load_vm_snapshot not supported by this hypervisor"))
     }

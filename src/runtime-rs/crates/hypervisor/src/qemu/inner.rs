@@ -25,9 +25,7 @@ use crate::utils::{
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use kata_sys_util::netns::NetnsGuard;
-use kata_types::config::hypervisor::{
-    RootlessUser, VmTemplateInfo, VIRTIO_BLK_CCW, VIRTIO_BLK_PCI,
-};
+use kata_types::config::hypervisor::{RootlessUser, VIRTIO_BLK_CCW, VIRTIO_BLK_PCI};
 use kata_types::prefix_with_rootless_dir;
 use kata_types::rootless::is_rootless;
 use kata_types::{
@@ -84,32 +82,19 @@ fn qemu_is_gone(exit_reaped: bool, qmp_connected: bool, pidfd: Option<&OwnedFd>)
     rc > 0 && pollfd.revents & libc::POLLIN != 0
 }
 
-/// Name of the VM state file written into a checkpoint directory: QEMU's
-/// file: migration channel writes exactly one seekable stream.
-pub const VM_STATE_FILE: &str = "vm-state.qemu";
-
-/// A full snapshot writes or reads the whole guest RAM (roughly a second per
-/// GiB on a warm page cache), so both directions need a far larger budget
-/// than the legacy shared-memory template save.
-const SNAPSHOT_SAVE_TIMEOUT: Duration = Duration::from_secs(300);
-const SNAPSHOT_LOAD_TIMEOUT: Duration = Duration::from_secs(300);
-const MIGRATION_POLL_INTERVAL: Duration = Duration::from_millis(20);
-
 #[derive(Debug)]
 pub struct QemuInner {
     /// sandbox id
     id: String,
 
-    /// A snapshot was armed and its load is deferred to the first
-    /// non-sandbox container create (see arm_vm_snapshot).
-    defer_snapshot_load: bool,
+    pub(super) defer_snapshot_load: bool,
 
     qemu_process: Mutex<Option<Child>>,
     qemu_pidfd: Option<Arc<OwnedFd>>,
     vm_exited: std::sync::atomic::AtomicBool,
-    qmp: Option<Qmp>,
+    pub(super) qmp: Option<Qmp>,
 
-    config: HypervisorConfig,
+    pub(super) config: HypervisorConfig,
     devices: Vec<DeviceType>,
     netns: Option<String>,
 
@@ -608,15 +593,30 @@ impl QemuInner {
 
     async fn boot_from_template(&mut self) -> Result<()> {
         if self.defer_snapshot_load {
-            // The captured device tree includes the workload container's
-            // disks, attached only at its container create — after the
-            // sandbox task starts. Keep the VM paused; the first workload
-            // container create performs the load once the disks match.
             info!(sl!(), "snapshot load deferred until container create");
             return Ok(());
         }
 
-        self.load_incoming_state().await
+        let qmp = self
+            .qmp
+            .as_mut()
+            .context("failed to get QMP connection for boot from template")?;
+
+        qmp.set_ignore_shared_memory_capability()
+            .context("failed to set ignore shared memory capability")?;
+
+        let uri = format!("exec:cat {}", self.config.vm_template.device_state_path);
+
+        qmp.execute_migration_incoming(&uri)
+            .context("failed to execute migration incoming")?;
+
+        self.wait_for_migration()
+            .await
+            .context("failed to wait for migration")?;
+
+        info!(sl!(), "migration complete");
+
+        Ok(())
     }
 
     pub async fn wait_for_migration(&mut self) -> Result<()> {
@@ -652,17 +652,14 @@ impl QemuInner {
         }
 
         // Overall timeout for migration.
-        // The legacy shared-memory template save completed in well under
-        // 280ms; a full mapped-ram checkpoint of a live sandbox writes the
-        // whole guest RAM (typically ~1s per GiB) and needs far longer.
         let timeout = if self.config.vm_template.full_snapshot {
-            SNAPSHOT_SAVE_TIMEOUT
+            super::snapshot::SNAPSHOT_SAVE_TIMEOUT
         } else {
             Duration::from_millis(280)
         };
 
         // Polling interval: start small, then back off to reduce load.
-        let poll_interval = MIGRATION_POLL_INTERVAL;
+        let poll_interval = super::snapshot::MIGRATION_POLL_INTERVAL;
 
         // Deadline with a timeout.
         let deadline = Instant::now()
@@ -767,82 +764,6 @@ impl QemuInner {
         qmp.qmp_stop().context("pause vm")
     }
 
-    /// Load the deferred VM snapshot and resume the VM, once the container
-    /// device tree matches the captured one.
-    pub(crate) async fn load_vm_snapshot(&mut self) -> Result<()> {
-        self.defer_snapshot_load = false;
-        self.load_incoming_state().await?;
-        self.resume_vm().context("resume vm after snapshot load")
-    }
-
-    /// Feed the template/snapshot state into the VM's pending -incoming
-    /// channel and wait for it: the guest lands paused, and the caller
-    /// decides when to resume it.
-    async fn load_incoming_state(&mut self) -> Result<()> {
-        let full_snapshot = self.config.vm_template.full_snapshot;
-        let state_path = self.config.vm_template.device_state_path.clone();
-
-        let qmp = self
-            .qmp
-            .as_mut()
-            .context("failed to get QMP connection to load VM state")?;
-
-        let uri = if full_snapshot {
-            // Full snapshot: RAM + device state in one seekable stream.
-            qmp.set_mapped_ram_capability()
-                .context("failed to set mapped-ram capability")?;
-            format!("file:{}", state_path)
-        } else {
-            qmp.set_ignore_shared_memory_capability()
-                .context("failed to set ignore shared memory capability")?;
-            format!("exec:cat {}", state_path)
-        };
-
-        qmp.execute_migration_incoming(&uri)
-            .context("failed to execute migration incoming")?;
-
-        if full_snapshot {
-            // The incoming load is tracked through the VM status: the VM
-            // leaves "inmigrate" once the state is in (query-migrate
-            // describes the outgoing side and stays empty here).
-            let deadline = std::time::Instant::now() + SNAPSHOT_LOAD_TIMEOUT;
-            while qmp
-                .query_status()
-                .context("query status during incoming migration")?
-                == "inmigrate"
-            {
-                if std::time::Instant::now() > deadline {
-                    return Err(anyhow!(
-                        "timed out loading the VM snapshot from {}",
-                        state_path
-                    ));
-                }
-                tokio::time::sleep(MIGRATION_POLL_INTERVAL).await;
-            }
-        } else {
-            self.wait_for_migration()
-                .await
-                .context("failed to wait for migration")?;
-        }
-
-        info!(sl!(), "migration complete");
-
-        Ok(())
-    }
-
-    /// Boot this VM from the full snapshot on `device_path` instead of a
-    /// cold boot; the load itself is deferred (see load_vm_snapshot).
-    pub(crate) fn arm_vm_snapshot(&mut self, device_path: &str) {
-        self.config.vm_template = VmTemplateInfo {
-            boot_to_be_template: false,
-            boot_from_template: true,
-            memory_path: String::new(),
-            device_state_path: device_path.to_string(),
-            full_snapshot: true,
-        };
-        self.defer_snapshot_load = true;
-    }
-
     pub(crate) fn resume_vm(&mut self) -> Result<()> {
         let qmp = self.qmp.as_mut().ok_or(anyhow!("qmp not initialized"))?;
         qmp.qmp_cont().context("resume vm")
@@ -876,26 +797,6 @@ impl QemuInner {
         info!(sl!(), "migration finished successfully");
 
         Ok(())
-    }
-
-    /// Checkpoint the running VM to `path` as a single VMStateFile: pause,
-    /// save (mapped-ram), resume — live/forensic checkpoint semantics, as
-    /// behind containerd Task.Checkpoint. The VM always resumes, even if
-    /// the save failed.
-    pub(crate) async fn checkpoint_vm(&mut self, path: &str) -> Result<()> {
-        let dir = std::path::Path::new(path);
-        std::fs::create_dir_all(dir).context("create checkpoint dir")?;
-        let state_path = dir.join(VM_STATE_FILE);
-
-        self.config.vm_template.full_snapshot = true;
-        self.config.vm_template.boot_from_template = false;
-        self.config.vm_template.device_state_path = state_path.to_string_lossy().into_owned();
-
-        self.pause_vm().context("pause vm for checkpoint")?;
-        let result = self.save_vm().await.context("save vm state");
-        self.resume_vm().context("resume vm after checkpoint")?;
-
-        result
     }
 
     pub(crate) async fn get_agent_socket(&self) -> Result<String> {

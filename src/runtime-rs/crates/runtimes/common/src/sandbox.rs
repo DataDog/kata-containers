@@ -61,8 +61,6 @@ pub trait Sandbox: Send + Sync {
     async fn get_iptables(&self, is_ipv6: bool) -> Result<Vec<u8>>;
     async fn direct_volume_stats(&self, volume_path: &str) -> Result<String>;
     async fn direct_volume_resize(&self, resize_req: agent::ResizeVolumeRequest) -> Result<()>;
-    // Checkpoint the sandbox's full VM state to `path`, leaving it running.
-    // Backs containerd's Task.Checkpoint; unsupported by default.
     async fn checkpoint(&self, path: &str) -> Result<()> {
         let _ = path;
         Err(anyhow::anyhow!("checkpoint not supported by this sandbox"))

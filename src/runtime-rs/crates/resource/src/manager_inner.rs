@@ -56,12 +56,8 @@ pub(crate) struct ResourceManagerInner {
     sid: String,
     toml_config: Arc<TomlConfig>,
     agent: Arc<dyn Agent>,
-    hypervisor: Arc<dyn Hypervisor>,
-    /// Full-VM restore of this sandbox, if it boots from a snapshot (see
-    /// `arm_vm_restore`): the migration load is deferred to the first
-    /// container create, and the captured sandbox (pause) task is answered
-    /// locally instead of in the guest.
-    vm_restore: std::sync::Mutex<Option<VmRestore>>,
+    pub(crate) hypervisor: Arc<dyn Hypervisor>,
+    pub(crate) vm_restore: crate::vm_restore::VmRestore,
     device_manager: Arc<RwLock<DeviceManager>>,
     network: Option<Arc<dyn Network>>,
     /// Whether the registered network's endpoints were attached. A created
@@ -171,7 +167,7 @@ impl ResourceManagerInner {
         };
         Ok(Self {
             sid: sid.to_string(),
-            vm_restore: std::sync::Mutex::new(None),
+            vm_restore: crate::vm_restore::VmRestore::default(),
             toml_config,
             agent,
             hypervisor,
@@ -1457,7 +1453,7 @@ impl Persist for ResourceManagerInner {
         Ok(Self {
             sid: resource_args.sid,
             agent: resource_args.agent,
-            vm_restore: std::sync::Mutex::new(None),
+            vm_restore: crate::vm_restore::VmRestore::default(),
             hypervisor: resource_args.hypervisor,
             device_manager,
             // The endpoints the state recorded, for cleanup to bind
@@ -1773,186 +1769,5 @@ mod tests {
             MAJOR,
             MINOR
         ));
-    }
-}
-
-/// State of the one sandbox this shim restores from a full VM snapshot
-/// (armed from the pod annotation naming the CSI volume that holds it).
-struct VmRestore {
-    /// Kubelet mount target of the snapshot volume, whose device holds the
-    /// migration stream; mounts of it are stripped from container specs so
-    /// the guest never sees the raw stream device.
-    target: String,
-    /// The VM waiting with its incoming migration deferred, taken by the
-    /// container create that performs the load.
-    pending_load: Option<Arc<dyn Hypervisor>>,
-    /// Exit of the captured sandbox task, which no container map holds.
-    pause_exit: tokio::sync::watch::Sender<bool>,
-}
-
-impl ResourceManagerInner {
-    /// Boot this sandbox from the full VM snapshot published as the CSI
-    /// volume `volume_name`, with the migration load deferred until the
-    /// container device tree matches the captured one. `volume_name` must
-    /// name a published direct volume; the caller decides what a failure
-    /// means (normally a cold boot).
-    pub async fn arm_vm_restore(&self, volume_name: &str) -> Result<()> {
-        let (target, device) = find_snapshot_volume(volume_name)?;
-        self.hypervisor.arm_vm_snapshot(&device).await?;
-        *self.vm_restore.lock().unwrap() = Some(VmRestore {
-            target,
-            pending_load: Some(self.hypervisor.clone()),
-            pause_exit: tokio::sync::watch::channel(false).0,
-        });
-        Ok(())
-    }
-
-    /// True while this sandbox boots from a snapshot, so its sandbox task
-    /// create/start/kill/wait are answered without the guest.
-    pub fn is_restoring(&self) -> bool {
-        self.vm_restore.lock().unwrap().is_some()
-    }
-
-    /// Take the deferred load: the hypervisor to load the snapshot on, for
-    /// the first container create that reaches the point between its rootfs
-    /// attach and its volume handling.
-    pub fn take_pending_load(&self) -> Option<Arc<dyn Hypervisor>> {
-        self.vm_restore
-            .lock()
-            .unwrap()
-            .as_mut()
-            .and_then(|r| r.pending_load.take())
-    }
-
-    /// Subscribe to the captured sandbox task's exit, which no container
-    /// map holds: the exit is signalled by its kill (StopPodSandbox),
-    /// releasing the waiters and letting the sandbox teardown proceed.
-    /// The receiver parks without any lock held.
-    pub fn subscribe_pause_exit(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
-        self.vm_restore
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|r| r.pause_exit.subscribe())
-    }
-
-    /// Mark the captured sandbox task as exited, releasing `wait_pause_exit`.
-    pub fn mark_pause_exit(&self) {
-        if let Some(r) = self.vm_restore.lock().unwrap().as_ref() {
-            r.pause_exit.send_replace(true);
-        }
-    }
-
-    /// True once the captured sandbox task has been killed, so its synthetic
-    /// state reports it stopped instead of running forever.
-    pub fn pause_exited(&self) -> bool {
-        self.vm_restore
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|r| *r.pause_exit.borrow())
-            .unwrap_or(false)
-    }
-
-    /// Remove the snapshot volume's mounts from the container spec, so the
-    /// guest never sees the device holding the migration stream.
-    pub fn strip_vm_snapshot_mounts(&self, spec: &mut oci::Spec) {
-        let Some(target) = self
-            .vm_restore
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|r| r.target.clone())
-        else {
-            return;
-        };
-        let Some(mounts) = spec.mounts() else {
-            return;
-        };
-        let kept: Vec<_> = mounts
-            .iter()
-            .filter(|m| {
-                m.source()
-                    .as_ref()
-                    .map(|s| s.to_string_lossy() != target)
-                    .unwrap_or(true)
-            })
-            .cloned()
-            .collect();
-        spec.set_mounts(Some(kept));
-    }
-}
-
-/// Find the published snapshot volume named `volume_name` and return its
-/// kubelet mount target and block device. The CSI driver names each volume
-/// it publishes in the direct-volume metadata, so the search reads the
-/// volume records rather than guessing their paths; the entry name is the
-/// base64 of the mount target, decoded only for the matched one.
-fn find_snapshot_volume(volume_name: &str) -> Result<(String, String)> {
-    use base64::Engine;
-    let root = kata_types::mount::kata_direct_volume_root_path();
-    for entry in std::fs::read_dir(&root).with_context(|| format!("read {root:?}"))? {
-        let dir = entry.context("read entry")?.path();
-        let Ok(info) = std::fs::read_to_string(dir.join("mountInfo.json")) else {
-            continue;
-        };
-        let Ok(info) = serde_json::from_str::<kata_types::mount::DirectVolumeMountInfo>(&info)
-        else {
-            continue;
-        };
-        if info.metadata.get("volumeName") != Some(&volume_name.to_string()) {
-            continue;
-        }
-        let device = info.device;
-        anyhow::ensure!(!device.is_empty(), "volume {volume_name} has no device");
-        let name = dir.file_name().context("volume dir name")?;
-        let target = base64::engine::general_purpose::URL_SAFE
-            .decode(name.to_string_lossy().as_bytes())
-            .context("decode the volume's mount target")?;
-        let target = String::from_utf8(target).context("mount target is not utf-8")?;
-        return Ok((target, device));
-    }
-    anyhow::bail!("no published snapshot volume named {volume_name}")
-}
-
-#[cfg(test)]
-mod vm_restore_tests {
-    use super::find_snapshot_volume;
-    use kata_types::mount::{
-        add_volume_mount_info, kata_direct_volume_root_path, DirectVolumeMountInfo,
-    };
-    use std::collections::HashMap;
-
-    // Direct-volume entries live under a fixed root, so the tests write
-    // their records there and clean up after themselves.
-    fn root() -> std::path::PathBuf {
-        kata_direct_volume_root_path().into()
-    }
-
-    fn publish(target: &str, name: &str, device: &str) {
-        let mut metadata = HashMap::new();
-        metadata.insert("volumeName".to_string(), name.to_string());
-        add_volume_mount_info(
-            target,
-            &DirectVolumeMountInfo {
-                volume_type: "directvol".to_string(),
-                device: device.to_string(),
-                metadata,
-                ..Default::default()
-            },
-        )
-        .expect("publish mount info");
-    }
-
-    #[test]
-    fn finds_the_named_volume_and_decodes_its_target() {
-        std::fs::create_dir_all(root()).expect("create root");
-        publish("/tmp/other-target", "rootfs-upper", "/dev/zvol/other");
-        publish("/tmp/vm-snap-target", "vm-snap", "/dev/zvol/snap");
-        let (target, device) = find_snapshot_volume("vm-snap").expect("find the volume");
-        assert_eq!(target, "/tmp/vm-snap-target");
-        assert_eq!(device, "/dev/zvol/snap");
-        assert!(find_snapshot_volume("absent").is_err());
-        std::fs::remove_dir_all(root()).expect("clean up");
     }
 }

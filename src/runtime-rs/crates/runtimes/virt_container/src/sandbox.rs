@@ -2932,7 +2932,21 @@ mod tests {
     const NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
 
     #[tokio::test]
-    async fn test_pod_exit_wakes_a_waiter_that_subscribed_before() {
+    async fn test_sandbox_exit_reaches_a_waiter_that_subscribes_afterwards() {
+        // As in VirtSandbox::new(): nobody holds a receiver when the stop is
+        // announced.
+        let (exit_notify_tx, _) = watch::channel(false);
+
+        notify_sandbox_exit(&exit_notify_tx);
+
+        tokio::time::timeout(NOTIFY_TIMEOUT, wait_sandbox_exit(&exit_notify_tx))
+            .await
+            .expect("a stop announced before the waiter subscribed is lost")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_sandbox_exit_wakes_a_waiter_that_subscribed_before() {
         let (exit_notify_tx, _) = watch::channel(false);
 
         let waiter = {

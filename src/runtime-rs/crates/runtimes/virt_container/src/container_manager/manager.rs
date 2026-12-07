@@ -37,10 +37,10 @@ use super::{logger_with_process, Container};
 mod cgroup_usage;
 
 pub struct VirtContainerManager {
-    sid: String,
+    pub(super) sid: String,
     pid: u32,
     containers: Arc<RwLock<HashMap<String, Container>>>,
-    resource_manager: Arc<ResourceManager>,
+    pub(super) resource_manager: Arc<ResourceManager>,
     agent: Arc<dyn Agent>,
     hypervisor: Arc<dyn Hypervisor>,
     vmm_master_tid: OnceCell<u32>,
@@ -84,25 +84,11 @@ impl VirtContainerManager {
         }
     }
 
-    async fn get_vmm_master_tid(&self) -> Result<u32> {
+    pub(super) async fn get_vmm_master_tid(&self) -> Result<u32> {
         self.vmm_master_tid
             .get_or_try_init(|| self.hypervisor.get_vmm_master_tid())
             .await
             .copied()
-    }
-}
-
-/// Exit code reported for the faked sandbox task of a snapshot-restored
-/// sandbox: it is only ever retired by a termination signal.
-const SIGKILL_EXIT_CODE: i32 = 137;
-
-impl VirtContainerManager {
-    /// The sandbox (pause) task of a snapshot-restored sandbox already
-    /// exists inside the captured VM, so its create is faked and it never
-    /// enters the container map; the lifecycle calls below answer for it
-    /// instead of looking it up. Call before taking the container-map lock.
-    async fn faked_sandbox_task(&self, container_id: &str) -> bool {
-        container_id == self.sid && self.resource_manager.is_restoring().await
     }
 }
 
@@ -112,34 +98,10 @@ impl ContainerManager for VirtContainerManager {
     async fn create_container(&self, config: ContainerConfig, spec: oci::Spec) -> Result<PID> {
         let vmm_master_tid = self.get_vmm_master_tid().await?;
 
-        // A snapshot-restored sandbox's pause task already exists in the
-        // captured VM, and the VM stays paused until the deferred load at
-        // the first workload container create: fake this create (its agent
-        // work would need the not-yet-restored agent) but still attach the
-        // rootfs disk, so the VM's SCSI layout matches the captured one.
-        if self.faked_sandbox_task(&config.container_id).await {
-            let mut sp = spec.clone();
-            let annos = sp.annotations().clone().unwrap_or_default();
-            if let Some(root) = sp.root_mut() {
-                let _ = self
-                    .resource_manager
-                    .handler_rootfs(
-                        &config.container_id,
-                        root,
-                        &config.bundle,
-                        &config.rootfs_mounts,
-                        &annos,
-                    )
-                    .await
-                    .context("attach pause rootfs for snapshot device parity")?;
-            }
-            info!(
-                sl!(),
-                "sandbox task create faked: VM snapshot load deferred"
-            );
-            return Ok(PID {
-                pid: vmm_master_tid,
-            });
+        if self.is_restored_sandbox(&config.container_id).await {
+            return self
+                .create_restored_sandbox(&config, &spec, vmm_master_tid)
+                .await;
         }
 
         let mut container = Container::new(
@@ -213,19 +175,17 @@ impl ContainerManager for VirtContainerManager {
     #[instrument]
     async fn delete_process(&self, process: &ContainerProcess) -> Result<ProcessStateInfo> {
         let container_id = &process.container_id.container_id;
-        let faked = self.faked_sandbox_task(container_id).await;
+        if process.process_type == ProcessType::Container
+            && self.is_restored_sandbox(container_id).await
+        {
+            return Ok(self.restored_sandbox_state().await);
+        }
         match process.process_type {
             ProcessType::Container => {
                 let mut containers = self.containers.write().await;
-                let Some(mut c) = containers.remove(container_id) else {
-                    // The faked sandbox task never entered the map: report
-                    // its synthetic state so the sandbox teardown completes.
-                    if faked {
-                        drop(containers);
-                        return self.state_process(process).await;
-                    }
-                    return Err(Error::ContainerNotFound(container_id.to_string()).into());
-                };
+                let mut c = containers
+                    .remove(container_id)
+                    .ok_or_else(|| Error::ContainerNotFound(container_id.to_string()))?;
                 // Returning an error here blocks containerd from processing the exit
                 // and reaching sandbox teardown, so report the cleanup failure and continue.
                 if let Err(e) = c.finish_cleanup().await {
@@ -318,11 +278,12 @@ impl ContainerManager for VirtContainerManager {
 
     #[instrument]
     async fn kill_process(&self, req: &KillRequest) -> Result<()> {
-        let faked_kill = self
-            .faked_sandbox_task(&req.process.container_id.container_id)
-            .await;
-        let containers = self.containers.read().await;
         let container_id = &req.process.container_id.container_id;
+        if is_termination_signal(req.signal) && self.is_restored_sandbox(container_id).await {
+            self.resource_manager.mark_pause_exit().await;
+            return Ok(());
+        }
+        let containers = self.containers.read().await;
 
         // According to CRI specs, kubelet will call StopPodSandbox()
         // at least once before calling RemovePodSandbox and this call
@@ -331,13 +292,6 @@ impl ContainerManager for VirtContainerManager {
         let c = match containers.get(container_id) {
             Some(c) => c,
             None => {
-                // Snapshot-restored sandbox task: its create was faked, so
-                // it is not in the map; release its parked wait.
-                if is_termination_signal(req.signal) && faked_kill {
-                    info!(sl!(), "sandbox task killed (snapshot-restored)");
-                    self.resource_manager.mark_pause_exit().await;
-                    return Ok(());
-                }
                 // Container already removed - this is OK for SIGKILL/SIGTERM
                 if is_termination_signal(req.signal) {
                     warn!(
@@ -396,18 +350,13 @@ impl ContainerManager for VirtContainerManager {
     async fn wait_process(&self, process: &ContainerProcess) -> Result<ProcessExitStatus> {
         let logger = logger_with_process(process);
 
-        // The faked sandbox task's exit surfaces with the VM exit: park
-        // until its kill (StopPodSandbox) releases the wait.
         if process.process_type == ProcessType::Container
             && self
-                .faked_sandbox_task(&process.container_id.container_id)
+                .is_restored_sandbox(&process.container_id.container_id)
                 .await
         {
             info!(logger, "sandbox task wait parked (snapshot-restored)");
-            self.resource_manager.wait_pause_exit().await;
-            let mut status = ProcessExitStatus::new();
-            status.update_exit_code(SIGKILL_EXIT_CODE);
-            return Ok(status);
+            return Ok(self.wait_restored_sandbox().await);
         }
 
         let containers = self.containers.read().await;
@@ -438,15 +387,13 @@ impl ContainerManager for VirtContainerManager {
 
     #[instrument]
     async fn start_process(&self, process: &ContainerProcess) -> Result<PID> {
-        let containers = self.containers.read().await;
         let container_id = &process.container_id.container_id;
-        // The faked sandbox task is already running inside the captured VM.
-        if !containers.contains_key(container_id) && self.faked_sandbox_task(container_id).await {
-            info!(sl!(), "sandbox task start faked: snapshot load deferred");
+        if self.is_restored_sandbox(container_id).await {
             return Ok(PID {
                 pid: self.get_vmm_master_tid().await?,
             });
         }
+        let containers = self.containers.read().await;
         let c = containers
             .get(container_id)
             .ok_or_else(|| Error::ContainerNotFound(container_id.clone()))?;
@@ -487,13 +434,10 @@ impl ContainerManager for VirtContainerManager {
         // is not stored in the containers map. Return a synthetic state for it.
         if let Some(c) = containers.get(container_id) {
             c.state_process(process).await.context("state process")
+        } else if self.is_restored_sandbox(container_id).await {
+            Ok(self.restored_sandbox_state().await)
         } else if container_id == &self.sid {
-            // The faked sandbox task reports stopped once killed, so
-            // containerd's stop retry loop can finish; its VM is gone by
-            // then, hence the tid fallback.
-            let stopped = self.faked_sandbox_task(&self.sid).await
-                && self.resource_manager.pause_exited().await;
-            let vmm_pid = self.get_vmm_master_tid().await.unwrap_or_default();
+            let vmm_pid = self.get_vmm_master_tid().await?;
             Ok(ProcessStateInfo {
                 container_id: self.sid.clone(),
                 exec_id: String::new(),
@@ -503,12 +447,8 @@ impl ContainerManager for VirtContainerManager {
                 stdout: None,
                 stderr: None,
                 terminal: false,
-                status: if stopped {
-                    ProcessStatus::Stopped
-                } else {
-                    ProcessStatus::Running
-                },
-                exit_status: if stopped { SIGKILL_EXIT_CODE } else { 0 },
+                status: ProcessStatus::Running,
+                exit_status: 0,
                 exited_at: None,
             })
         } else {
