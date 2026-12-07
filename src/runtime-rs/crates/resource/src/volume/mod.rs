@@ -41,6 +41,7 @@ pub struct VolumeContext<'a> {
     pub emptydir_mode: &'a str,
     pub fs_sharing_supported: bool,
     pub block_device_discard_supported: bool,
+    pub use_stable_name: bool,
 }
 
 #[async_trait]
@@ -190,10 +191,15 @@ impl VolumeResource {
                         m,
                         cid,
                         // The pause container has no name: key it as "sandbox".
+                        // Containers created after a snapshot load keep their
+                        // CRI ID so they don't collide with invalidated guest
+                        // dentries from captured sidecars or restarts.
                         &if cid == sid {
                             "sandbox".to_string()
-                        } else {
+                        } else if ctx.use_stable_name {
                             kata_types::k8s::container_name(spec)
+                        } else {
+                            String::new()
                         },
                         read_only,
                         ctx.agent.clone(),
