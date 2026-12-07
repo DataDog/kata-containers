@@ -72,20 +72,33 @@ impl ShareManifestEntry {
                 bail!("source {} has no path under the pod UID", self.source);
             };
             let mut resolved = format!("{KUBELET_PODS_PREFIX}{new_pod_uid}/{rest}");
-            // Kubelet's per-container directory suffix is regenerated on
-            // every restart: when only that last component is stale, take
-            // the single directory the new pod created.
+            // Kubelet regenerates per-container hash directories
+            // (`.../containers/<name>/<hash>`) and projected serviceaccount
+            // suffixes (`.../kubernetes.io~projected/kube-api-access-<rand>`)
+            // on every pod/restart. When only that last component is stale,
+            // match the single corresponding entry the new pod created.
             if !Path::new(&resolved).exists() {
-                if let Some((dir, _)) = resolved.rsplit_once('/') {
-                    if dir.contains("/containers/") {
-                        let mut entries: Vec<String> = std::fs::read_dir(dir)
-                            .with_context(|| format!("read the container dir {dir}"))?
-                            .filter_map(|e| e.ok())
-                            .map(|e| e.file_name().to_string_lossy().into_owned())
-                            .collect();
-                        entries.sort();
-                        if entries.len() == 1 {
-                            resolved = format!("{dir}/{}", entries[0]);
+                if let Some((dir, leaf)) = resolved.rsplit_once('/') {
+                    let prefix = if dir.contains("/containers/") {
+                        Some("")
+                    } else if dir.ends_with("/kubernetes.io~projected")
+                        && leaf.starts_with("kube-api-access-")
+                    {
+                        Some("kube-api-access-")
+                    } else {
+                        None
+                    };
+                    if let Some(prefix) = prefix {
+                        if let Ok(rd) = std::fs::read_dir(dir) {
+                            let mut entries: Vec<String> = rd
+                                .filter_map(|e| e.ok())
+                                .map(|e| e.file_name().to_string_lossy().into_owned())
+                                .filter(|name| name.starts_with(prefix))
+                                .collect();
+                            entries.sort();
+                            if entries.len() == 1 {
+                                resolved = format!("{dir}/{}", entries[0]);
+                            }
                         }
                     }
                 }
@@ -137,6 +150,33 @@ impl ShareManifest {
         }
         Ok(manifest)
     }
+}
+
+/// Recreate a container mountpoint inside a host-shared rootfs so virtiofsd
+/// find-paths can re-open it. Rejects `..` and maps `var/run/` to `run/` so
+/// an absolute `var/run -> /run` symlink cannot escape onto the host.
+pub fn ensure_rootfs_mountpoint(share_root: &Path, destination: &str, is_dir: bool) -> Result<()> {
+    let rel = destination.trim_start_matches('/');
+    if !share_root.is_dir() || rel.is_empty() || rel.split('/').any(|c| c == "..") {
+        return Ok(());
+    }
+    let rel = rel
+        .strip_prefix("var/run/")
+        .map(|r| format!("run/{r}"))
+        .unwrap_or_else(|| rel.to_string());
+    let target = share_root.join(rel);
+    if target.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    if is_dir {
+        std::fs::create_dir_all(&target)?;
+    } else {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::File::create(&target)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -209,5 +249,23 @@ mod tests {
         manifest.entries[0].name = "../escape".to_string();
         let raw = serde_json::to_string(&manifest).unwrap();
         assert!(ShareManifest::parse(&raw).is_err());
+    }
+
+    #[test]
+    fn ensure_rootfs_mountpoint_resolves_var_run_symlink_inside_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("var")).unwrap();
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        std::os::unix::fs::symlink("/run", root.join("var/run")).unwrap();
+
+        ensure_rootfs_mountpoint(root, "/var/run/secrets/kubernetes.io/serviceaccount", true)
+            .unwrap();
+        assert!(root
+            .join("run/secrets/kubernetes.io/serviceaccount")
+            .is_dir());
+
+        ensure_rootfs_mountpoint(root, "/etc/hosts", false).unwrap();
+        assert!(root.join("etc/hosts").is_file());
     }
 }

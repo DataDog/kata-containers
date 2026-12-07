@@ -1863,22 +1863,47 @@ impl ResourceManagerInner {
         entry: &crate::share_fs::manifest::ShareManifestEntry,
         pod_uid: &str,
     ) -> Result<()> {
-        use crate::share_fs::{do_get_host_path, path_is_mounted};
+        use crate::rootfs::ROOTFS;
+        use crate::share_fs::{
+            do_get_host_path, manifest::ensure_rootfs_mountpoint, path_is_mounted,
+        };
         use kata_sys_util::mount;
 
-        let source = entry.resolve_source(pod_uid, &self.sid)?;
         // Kubelet creates the pod's directories concurrently with the
-        // sandbox: a source can be a few steps behind this create, so wait
-        // briefly before giving up on the entry.
-        let mut found = std::fs::metadata(&source).is_ok();
+        // sandbox: a source (or its regenerated projected/container dir)
+        // can be a few steps behind this create, so retry briefly before
+        // giving up on the entry.
+        let mut source = entry.resolve_source(pod_uid, &self.sid)?;
+        let mut meta = std::fs::metadata(&source).ok();
         for _ in 0..50 {
-            if found {
+            if meta.is_some() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            found = std::fs::metadata(&source).is_ok();
+            source = entry.resolve_source(pod_uid, &self.sid)?;
+            meta = std::fs::metadata(&source).ok();
         }
-        anyhow::ensure!(found, "manifest source {source} is missing");
+        let Some(meta) = meta else {
+            anyhow::bail!("manifest source {source} is missing");
+        };
+
+        // Recreate the mountpoint inside a host-shared rootfs (e.g.
+        // `/var/run/secrets/kubernetes.io/serviceaccount` -> `/run/secrets/...`)
+        // so virtiofsd find-paths can re-open the guest's mountpoint inodes.
+        if !entry.cname.is_empty() && !entry.destination.is_empty() {
+            let rootfs = do_get_host_path(ROOTFS, &self.sid, &entry.cname, false, false);
+            if let Err(e) =
+                ensure_rootfs_mountpoint(Path::new(&rootfs), &entry.destination, meta.is_dir())
+            {
+                warn!(
+                    sl!(),
+                    "failed to ensure mountpoint {} in {} rootfs: {:?}",
+                    entry.destination,
+                    entry.cname,
+                    e
+                );
+            }
+        }
 
         let host_path = do_get_host_path(&entry.name, &self.sid, "", true, false);
         if path_is_mounted(&host_path) {
