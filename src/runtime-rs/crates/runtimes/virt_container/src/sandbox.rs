@@ -109,10 +109,6 @@ use crate::UNKNOWN_EXIT_STATUS;
 /// the sandbox checkpointer driver) holding the full VM snapshot to boot from.
 pub const SNAPSHOT_VOLUME_ANNOTATION: &str = "io.katacontainers.volume.vm-snapshot";
 
-/// Pod UID annotation the CRI sets on the sandbox spec; kubelet's volume
-/// directories for the restoring pod live under it.
-pub const POD_UID_ANNOTATION: &str = "io.kubernetes.pod.uid";
-
 pub(crate) const VIRTCONTAINER: &str = "virt_container";
 
 const STOP_VM_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1538,11 +1534,7 @@ impl Sandbox for VirtSandbox {
             .get(SNAPSHOT_VOLUME_ANNOTATION)
             .filter(|v| !v.is_empty())
         {
-            let pod_uid = sandbox_config
-                .annotations
-                .get(POD_UID_ANNOTATION)
-                .map(String::as_str);
-            match self.resource_manager.arm_vm_restore(volume, pod_uid).await {
+            match self.resource_manager.arm_vm_restore(volume).await {
                 Ok(()) => info!(sl!(), "booting sandbox from VM snapshot volume {}", volume),
                 Err(e) => warn!(
                     sl!(),

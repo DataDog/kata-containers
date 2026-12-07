@@ -247,16 +247,8 @@ impl ResourceManager {
         inner.handler_rootfs_upper(spec).await
     }
 
-    pub async fn arm_vm_restore(
-        &self,
-        volume_name: &str,
-        pod_uid: Option<&str>,
-    ) -> anyhow::Result<()> {
-        self.inner
-            .read()
-            .await
-            .arm_vm_restore(volume_name, pod_uid)
-            .await
+    pub async fn arm_vm_restore(&self, volume_name: &str) -> anyhow::Result<()> {
+        self.inner.read().await.arm_vm_restore(volume_name).await
     }
 
     /// See [ResourceManagerInner::stage_pause_share_paths].

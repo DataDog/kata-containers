@@ -1799,7 +1799,7 @@ impl ResourceManagerInner {
     /// container device tree matches the captured one. `volume_name` must
     /// name a published direct volume; the caller decides what a failure
     /// means (normally a cold boot).
-    pub async fn arm_vm_restore(&self, volume_name: &str, pod_uid: Option<&str>) -> Result<()> {
+    pub async fn arm_vm_restore(&self, volume_name: &str) -> Result<()> {
         let (target, device, metadata) = find_snapshot_volume(volume_name)?;
         let manifest = match metadata.get(crate::share_fs::manifest::SHARE_MANIFEST_METADATA_KEY) {
             Some(raw) => Some(crate::share_fs::manifest::ShareManifest::parse(raw)?),
