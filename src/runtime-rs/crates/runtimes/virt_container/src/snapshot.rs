@@ -162,6 +162,7 @@ impl Snapshot {
         };
 
         info!(sl!(), "loading deferred VM snapshot after rootfs attach");
+        resource_manager.set_use_stable_share_names(false).await;
         hypervisor
             .load_vm_snapshot()
             .await
