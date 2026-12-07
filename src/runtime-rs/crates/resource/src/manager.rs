@@ -247,6 +247,22 @@ impl ResourceManager {
         inner.handler_rootfs_upper(spec).await
     }
 
+    pub async fn has_share_fs(&self) -> bool {
+        self.inner.read().await.share_fs.is_some()
+    }
+
+    pub async fn sid(&self) -> String {
+        self.inner.read().await.sid.clone()
+    }
+
+    pub async fn set_use_stable_share_names(&self, enabled: bool) {
+        self.inner
+            .read()
+            .await
+            .use_stable_share_names
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub async fn handler_devices(
         &self,
         cid: &str,

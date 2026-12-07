@@ -64,6 +64,7 @@ pub(crate) struct ResourceManagerInner {
     /// the network rescan must not take such a network for a configured one.
     network_applied: bool,
     pub(crate) share_fs: Option<Arc<dyn ShareFs>>,
+    pub(crate) use_stable_share_names: std::sync::atomic::AtomicBool,
     nydus_share_fs: Option<Arc<dyn NydusShareFs>>,
 
     pub rootfs_resource: RootFsResource,
@@ -173,6 +174,7 @@ impl ResourceManagerInner {
             network: None,
             network_applied: false,
             share_fs: None,
+            use_stable_share_names: std::sync::atomic::AtomicBool::new(true),
             nydus_share_fs: None,
             rootfs_resource: RootFsResource::new(),
             volume_resource: VolumeResource::new(),
@@ -588,6 +590,8 @@ impl ResourceManagerInner {
                 bundle_path,
                 &adjust_rootfs_mounts,
                 annotations,
+                self.use_stable_share_names
+                    .load(std::sync::atomic::Ordering::Relaxed),
             )
             .await
     }
@@ -620,6 +624,9 @@ impl ResourceManagerInner {
             emptydir_mode: &self.toml_config.runtime.emptydir_mode,
             fs_sharing_supported: capabilities.is_fs_sharing_supported(),
             block_device_discard_supported: capabilities.is_block_device_discard_supported(),
+            use_stable_name: self
+                .use_stable_share_names
+                .load(std::sync::atomic::Ordering::Relaxed),
         };
         self.volume_resource.handler_volumes(&ctx, cid, spec).await
     }
@@ -1462,6 +1469,7 @@ impl Persist for ResourceManagerInner {
             ))),
             network_applied: true,
             share_fs: None,
+            use_stable_share_names: std::sync::atomic::AtomicBool::new(true),
             nydus_share_fs: None,
             rootfs_resource: RootFsResource::new(),
             volume_resource: VolumeResource::restore(resource_state.ephemeral_disks),
