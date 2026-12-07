@@ -30,7 +30,7 @@ use crate::rootfs::erofs_rootfs::is_erofs_multi_layer;
 use crate::share_fs::{NydusShareFs, ShareFs};
 use oci_spec::runtime as oci;
 
-const ROOTFS: &str = "rootfs";
+pub(crate) const ROOTFS: &str = "rootfs";
 pub const HYBRID_ROOTFS_LOWER_DIR: &str = "rootfs_lower";
 const TYPE_OVERLAY_FS: &str = "overlay";
 
@@ -93,9 +93,7 @@ impl RootFsResource {
         // dedupe does not guard against.
         let cname = annotations
             .get(kata_types::annotations::cri_containerd::CONTAINER_NAME_LABEL_KEY)
-            .or_else(|| {
-                annotations.get(kata_types::annotations::crio::CONTAINER_NAME_LABEL_KEY)
-            })
+            .or_else(|| annotations.get(kata_types::annotations::crio::CONTAINER_NAME_LABEL_KEY))
             .map(|n| n.replace('/', "_"))
             .unwrap_or_default();
         let share_cid = if cid == sid {
