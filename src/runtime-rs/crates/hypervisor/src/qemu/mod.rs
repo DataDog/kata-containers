@@ -8,6 +8,7 @@ mod cmdline_generator;
 mod inner;
 mod metrics;
 mod qmp;
+mod snapshot;
 
 use crate::device::pci_path::PciPath;
 use crate::device::DeviceType;
