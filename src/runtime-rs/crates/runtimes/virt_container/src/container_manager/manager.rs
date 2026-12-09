@@ -48,7 +48,7 @@ pub struct VirtContainerManager {
     oom_notifier: Arc<CrioOomNotifier>,
     sandbox_annotations: HashMap<String, String>,
     sandbox_files: Vec<&'static str>,
-    vm_restore: Arc<crate::vm_snapshot::VmRestore>,
+    vm_restore: Arc<crate::vm_restore::VmRestore>,
 }
 
 impl std::fmt::Debug for VirtContainerManager {
@@ -76,7 +76,7 @@ impl VirtContainerManager {
         resource_manager: Arc<ResourceManager>,
         oom_notifier: Arc<CrioOomNotifier>,
         sandbox_annotations: HashMap<String, String>,
-        vm_restore: Arc<crate::vm_snapshot::VmRestore>,
+        vm_restore: Arc<crate::vm_restore::VmRestore>,
     ) -> Self {
         Self {
             sid: sid.to_string(),
