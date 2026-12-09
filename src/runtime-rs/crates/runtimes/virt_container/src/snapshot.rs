@@ -16,6 +16,7 @@ use tokio::sync::watch;
 
 #[derive(Default)]
 pub struct Snapshot {
+    sid: String,
     state: Mutex<Option<SnapshotState>>,
 }
 
@@ -26,6 +27,12 @@ struct SnapshotState {
 }
 
 impl Snapshot {
+    pub(crate) fn new(sid: &str) -> Self {
+        Self {
+            sid: sid.to_string(),
+            state: Mutex::new(None),
+        }
+    }
     pub(crate) async fn arm(
         &self,
         hypervisor: &Arc<dyn Hypervisor>,
@@ -76,7 +83,7 @@ impl Snapshot {
             .unwrap_or(false)
     }
 
-    fn strip_snapshot_mounts(&self, spec: &mut oci::Spec) {
+    pub(crate) fn strip_snapshot_mounts(&self, spec: &mut oci::Spec) {
         let Some(target) = self
             .state
             .lock()
@@ -91,8 +98,56 @@ impl Snapshot {
         }
     }
 
+    pub(crate) fn prepare_pause_share_dir(&self) {
+        let _ = std::fs::create_dir_all(
+            resource::share_fs::get_host_rw_shared_path(&self.sid).join("passthrough/watchable"),
+        );
+        let rootfs =
+            resource::share_fs::do_get_host_path("rootfs", &self.sid, "sandbox", false, false);
+        let share_root = Path::new(&rootfs);
+        if !share_root.is_dir() {
+            return;
+        }
+        for dir in ["proc", "dev", "sys", "etc"] {
+            let _ = std::fs::create_dir(share_root.join(dir));
+        }
+        let resolv = share_root.join("etc/resolv.conf");
+        if !resolv.exists() {
+            let _ = std::fs::File::create(&resolv);
+        }
+    }
+
+    fn prepare_container_mountpoints(&self, cid: &str, spec: &oci::Spec) {
+        let annotations = spec.annotations().as_ref();
+        let empty = std::collections::HashMap::new();
+        let owner = resource::share_fs::stable_share_owner(
+            &self.sid,
+            cid,
+            annotations.unwrap_or(&empty),
+            true,
+        );
+        let rootfs =
+            resource::share_fs::do_get_host_path("rootfs", &self.sid, &owner, false, false);
+        let share_root = Path::new(&rootfs);
+        if !share_root.is_dir() {
+            return;
+        }
+        for m in spec.mounts().as_deref().unwrap_or_default() {
+            let Some(meta) = m
+                .source()
+                .as_deref()
+                .and_then(|s| std::fs::metadata(s).ok())
+            else {
+                continue;
+            };
+            let dest = m.destination().to_string_lossy();
+            ensure_rootfs_mountpoint(share_root, &dest, meta.is_dir());
+        }
+    }
+
     pub(crate) async fn prepare_container_restore(
         &self,
+        cid: &str,
         spec: &mut oci::Spec,
         agent: &Arc<dyn Agent>,
         resource_manager: &Arc<ResourceManager>,
@@ -102,7 +157,12 @@ impl Snapshot {
             return Ok(());
         };
 
+        if has_shared_fs(resource_manager).await {
+            self.prepare_container_mountpoints(cid, spec);
+        }
+
         info!(sl!(), "loading deferred VM snapshot after rootfs attach");
+        resource_manager.set_use_stable_share_names(false).await;
         hypervisor
             .load_vm_snapshot()
             .await
@@ -136,6 +196,38 @@ impl Snapshot {
         info!(sl!(), "restored guest network and clock re-synced");
 
         Ok(())
+    }
+}
+
+pub(crate) async fn has_shared_fs(resource_manager: &ResourceManager) -> bool {
+    let config = resource_manager.config().await;
+    config
+        .hypervisor
+        .get(&config.runtime.hypervisor_name)
+        .and_then(|h| h.shared_fs.shared_fs.as_deref())
+        .is_some()
+}
+
+fn ensure_rootfs_mountpoint(share_root: &Path, dest: &str, is_dir: bool) {
+    let rel = dest.trim_start_matches('/');
+    if rel.is_empty() || rel.split('/').any(|c| c == "..") {
+        return;
+    }
+    let rel = rel
+        .strip_prefix("var/run/")
+        .map(|r| format!("run/{r}"))
+        .unwrap_or_else(|| rel.to_string());
+    let target = share_root.join(rel);
+    if target.symlink_metadata().is_ok() {
+        return;
+    }
+    if is_dir {
+        let _ = std::fs::create_dir_all(&target);
+    } else {
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::File::create(&target);
     }
 }
 
