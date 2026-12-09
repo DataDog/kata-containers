@@ -19,7 +19,7 @@ use oci_spec::runtime as oci;
 use resource::ResourceManager;
 
 use super::{is_termination_signal, VirtContainerManager};
-use crate::vm_restore::VmRestore;
+use crate::snapshot::Snapshot;
 
 const SIGKILL_EXIT_CODE: i32 = 137;
 
@@ -27,7 +27,7 @@ pub struct SnapshotContainerManager {
     sid: String,
     inner: VirtContainerManager,
     resource_manager: Arc<ResourceManager>,
-    vm_restore: Arc<VmRestore>,
+    snapshot: Arc<Snapshot>,
 }
 
 impl SnapshotContainerManager {
@@ -35,22 +35,22 @@ impl SnapshotContainerManager {
         sid: &str,
         inner: VirtContainerManager,
         resource_manager: Arc<ResourceManager>,
-        vm_restore: Arc<VmRestore>,
+        snapshot: Arc<Snapshot>,
     ) -> Self {
         Self {
             sid: sid.to_string(),
             inner,
             resource_manager,
-            vm_restore,
+            snapshot,
         }
     }
 
     fn is_restored_sandbox(&self, container_id: &str) -> bool {
-        container_id == self.sid && self.vm_restore.is_active()
+        container_id == self.sid && self.snapshot.is_active()
     }
 
     async fn restored_sandbox_state(&self) -> ProcessStateInfo {
-        let stopped = self.vm_restore.pause_exited();
+        let stopped = self.snapshot.pause_exited();
         let pid = self.inner.pid().await.unwrap_or(PID { pid: 0 });
         ProcessStateInfo {
             container_id: self.sid.clone(),
@@ -141,7 +141,7 @@ impl ContainerManager for SnapshotContainerManager {
         if is_termination_signal(req.signal)
             && self.is_restored_sandbox(&req.process.container_id.container_id)
         {
-            self.vm_restore.mark_pause_exit();
+            self.snapshot.mark_pause_exit();
             return Ok(());
         }
         self.inner.kill_process(req).await
@@ -169,7 +169,7 @@ impl ContainerManager for SnapshotContainerManager {
         if process_id.process_type == ProcessType::Container
             && self.is_restored_sandbox(&process_id.container_id.container_id)
         {
-            if let Some(mut rx) = self.vm_restore.subscribe_pause_exit() {
+            if let Some(mut rx) = self.snapshot.subscribe_pause_exit() {
                 let _ = rx.wait_for(|exited| *exited).await;
             }
             let mut status = ProcessExitStatus::new();

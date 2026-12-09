@@ -15,17 +15,17 @@ use resource::ResourceManager;
 use tokio::sync::watch;
 
 #[derive(Default)]
-pub struct VmRestore {
-    state: Mutex<Option<VmRestoreState>>,
+pub struct Snapshot {
+    state: Mutex<Option<SnapshotState>>,
 }
 
-struct VmRestoreState {
+struct SnapshotState {
     target: String,
     pending_load: Option<Arc<dyn Hypervisor>>,
     pause_exit: watch::Sender<bool>,
 }
 
-impl VmRestore {
+impl Snapshot {
     pub(crate) async fn arm(
         &self,
         hypervisor: &Arc<dyn Hypervisor>,
@@ -33,7 +33,7 @@ impl VmRestore {
     ) -> Result<()> {
         let (target, device) = find_snapshot_volume(volume_name)?;
         hypervisor.arm_vm_snapshot(&device).await?;
-        *self.state.lock().unwrap() = Some(VmRestoreState {
+        *self.state.lock().unwrap() = Some(SnapshotState {
             target,
             pending_load: Some(hypervisor.clone()),
             pause_exit: watch::channel(false).0,

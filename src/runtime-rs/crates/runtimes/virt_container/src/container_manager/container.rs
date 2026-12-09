@@ -54,7 +54,7 @@ pub struct Container {
     resource_manager: Arc<ResourceManager>,
     logger: slog::Logger,
     pub(crate) passfd_listener_addr: Option<(String, u32)>,
-    vm_restore: Arc<crate::vm_restore::VmRestore>,
+    snapshot: Arc<crate::snapshot::Snapshot>,
 }
 
 fn add_sandbox_file_mount(spec: &mut oci::Spec, filename: &str) -> Result<()> {
@@ -115,7 +115,7 @@ impl Container {
         agent: Arc<dyn Agent>,
         resource_manager: Arc<ResourceManager>,
         passfd_listener_addr: Option<(String, u32)>,
-        vm_restore: Arc<crate::vm_restore::VmRestore>,
+        snapshot: Arc<crate::snapshot::Snapshot>,
     ) -> Result<Self> {
         let container_id = ContainerID::new(&config.container_id).context("new container id")?;
         let logger = sl!().new(o!("container_id" => config.container_id.clone()));
@@ -149,7 +149,7 @@ impl Container {
             resource_manager,
             logger,
             passfd_listener_addr,
-            vm_restore,
+            snapshot,
         })
     }
 
@@ -225,8 +225,8 @@ impl Container {
             .handler_rootfs_upper(&mut spec)
             .await
             .context("handler rootfs upper")?;
-        if self.vm_restore.is_active() {
-            self.vm_restore
+        if self.snapshot.is_active() {
+            self.snapshot
                 .prepare_container_restore(&mut spec, &self.agent, &self.resource_manager)
                 .await?;
         }

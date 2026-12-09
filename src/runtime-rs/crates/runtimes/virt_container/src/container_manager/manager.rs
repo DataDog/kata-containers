@@ -48,7 +48,7 @@ pub struct VirtContainerManager {
     oom_notifier: Arc<CrioOomNotifier>,
     sandbox_annotations: HashMap<String, String>,
     sandbox_files: Vec<&'static str>,
-    vm_restore: Arc<crate::vm_restore::VmRestore>,
+    snapshot: Arc<crate::snapshot::Snapshot>,
 }
 
 impl std::fmt::Debug for VirtContainerManager {
@@ -76,7 +76,7 @@ impl VirtContainerManager {
         resource_manager: Arc<ResourceManager>,
         oom_notifier: Arc<CrioOomNotifier>,
         sandbox_annotations: HashMap<String, String>,
-        vm_restore: Arc<crate::vm_restore::VmRestore>,
+        snapshot: Arc<crate::snapshot::Snapshot>,
     ) -> Self {
         Self {
             sid: sid.to_string(),
@@ -89,7 +89,7 @@ impl VirtContainerManager {
             oom_notifier,
             sandbox_annotations,
             sandbox_files: Vec::new(),
-            vm_restore,
+            snapshot,
         }
     }
 
@@ -119,7 +119,7 @@ impl ContainerManager for VirtContainerManager {
             self.agent.clone(),
             self.resource_manager.clone(),
             self.hypervisor.get_passfd_listener_addr().await.ok(),
-            self.vm_restore.clone(),
+            self.snapshot.clone(),
         )
         .await
         .context("new container")?;
