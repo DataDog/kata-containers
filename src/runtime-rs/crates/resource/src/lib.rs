@@ -25,7 +25,6 @@ use hypervisor::{
 use network::NetworkConfig;
 pub mod rootfs;
 pub mod share_fs;
-mod vm_restore;
 pub mod volume;
 pub use manager::ResourceManager;
 pub mod cdi_devices;
