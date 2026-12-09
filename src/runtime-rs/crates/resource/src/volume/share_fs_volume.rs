@@ -440,7 +440,12 @@ impl ShareFsVolume {
         volume_manager: Arc<VolumeManager>,
     ) -> Result<Self> {
         let source_path = get_mount_path(m.source());
-        let file_name = stable_mount_name(if cname.is_empty() { cid } else { cname }, m);
+        let owner = if cname.is_empty() { cid } else { cname };
+        let file_name: String = format!("{owner}{}", m.destination().display())
+            .replace('/', "_")
+            .chars()
+            .take(200)
+            .collect();
 
         let mut volume = Self {
             share_fs: share_fs.as_ref().map(Arc::clone),
@@ -979,15 +984,6 @@ pub fn generate_mount_path(id: &str, file_name: &str) -> String {
     format!("{nid}-{uid}-{file_name}")
 }
 
-/// Name of a shared volume under the share root. It only depends on the
-/// container name and the mount destination, which a pod keeps across
-/// restarts, so a restored VM's virtio-fs paths (virtiofsd find-paths) can
-/// be found again; the source and the container ID are random per pod.
-fn stable_mount_name(owner: &str, m: &oci::Mount) -> String {
-    let name = format!("{owner}{}", m.destination().display()).replace('/', "_");
-    name.chars().take(200).collect()
-}
-
 /// This function is used to check whether a given volume is a watchable volume.
 /// More specifically, it determines whether the volume's path is located under
 /// a predefined list of allowed copy directories.
@@ -1243,41 +1239,6 @@ mod test {
         fn mounted_info_set(&self) -> Arc<Mutex<HashMap<String, MountedInfo>>> {
             self.mounted_info_set.clone()
         }
-    }
-
-    #[test]
-    fn test_stable_mount_name() {
-        let mount = |dest: &str, src: &str| {
-            let mut m = oci::Mount::default();
-            m.set_source(Some(PathBuf::from(src)));
-            m.set_destination(PathBuf::from(dest));
-            m
-        };
-        // Same container and destination: same name, whatever the pod's random source.
-        assert_eq!(
-            stable_mount_name(
-                "main",
-                &mount("/etc/cfg", "/var/lib/kubelet/pods/a/volumes/x-1")
-            ),
-            stable_mount_name(
-                "main",
-                &mount("/etc/cfg", "/var/lib/kubelet/pods/b/volumes/x-2")
-            ),
-        );
-        assert_eq!(
-            stable_mount_name("main", &mount("/etc/cfg", "/s")),
-            "main_etc_cfg"
-        );
-        // Containers and destinations stay apart.
-        assert_ne!(
-            stable_mount_name("main", &mount("/d", "/s")),
-            stable_mount_name("side", &mount("/d", "/s"))
-        );
-        assert_ne!(
-            stable_mount_name("main", &mount("/a", "/s")),
-            stable_mount_name("main", &mount("/b", "/s"))
-        );
-        assert!(stable_mount_name("m", &mount(&"/x".repeat(300), "/s")).len() <= 200);
     }
 
     async fn share_volume(

@@ -174,7 +174,7 @@ impl RuntimeHandler for VirtContainer {
             .await?,
         );
         let pid = std::process::id();
-        let snapshot = Arc::new(snapshot::Snapshot::default());
+        let snapshot = Arc::new(snapshot::Snapshot::new(sid));
 
         let sandbox_annotations = sandbox_config.annotations.clone();
         let mut sandbox_files = Vec::new();
