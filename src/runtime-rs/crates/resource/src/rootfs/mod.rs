@@ -30,7 +30,7 @@ use crate::rootfs::erofs_rootfs::is_erofs_multi_layer;
 use crate::share_fs::{NydusShareFs, ShareFs};
 use oci_spec::runtime as oci;
 
-pub(crate) const ROOTFS: &str = "rootfs";
+const ROOTFS: &str = "rootfs";
 pub const HYBRID_ROOTFS_LOWER_DIR: &str = "rootfs_lower";
 const TYPE_OVERLAY_FS: &str = "overlay";
 
@@ -83,31 +83,7 @@ impl RootFsResource {
         annotations: &HashMap<String, String>,
         use_stable_name: bool,
     ) -> Result<Arc<dyn Rootfs>> {
-        // The pause container's ID is the sandbox ID, which differs for every
-        // pod: give its shared rootfs a fixed name so a VM restored from a
-        // snapshot finds it again (virtiofsd find-paths). The workload
-        // rootfs shared over virtio-fs gets the same treatment keyed by
-        // container name before the deferred migration load; containers
-        // created after the load keep their CRI ID so they never collide with
-        // an invalidated guest dentry from a captured sidecar or restart.
-        let cname = if use_stable_name {
-            annotations
-                .get(kata_types::annotations::cri_containerd::CONTAINER_NAME_LABEL_KEY)
-                .or_else(|| {
-                    annotations.get(kata_types::annotations::crio::CONTAINER_NAME_LABEL_KEY)
-                })
-                .map(|n| n.replace('/', "_"))
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let share_cid = if cid == sid {
-            "sandbox".to_string()
-        } else if cname.is_empty() {
-            cid.to_string()
-        } else {
-            cname
-        };
+        let share_cid = crate::share_fs::stable_share_owner(sid, cid, annotations, use_stable_name);
         match rootfs_mounts {
             // if rootfs_mounts is empty
             [] => {

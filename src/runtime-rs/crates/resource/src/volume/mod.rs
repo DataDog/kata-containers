@@ -190,17 +190,14 @@ impl VolumeResource {
                         share_fs,
                         m,
                         cid,
-                        // The pause container has no name: key it as "sandbox".
-                        // Containers created after a snapshot load keep their
-                        // CRI ID so they don't collide with invalidated guest
-                        // dentries from captured sidecars or restarts.
-                        &if cid == sid {
-                            "sandbox".to_string()
-                        } else if ctx.use_stable_name {
-                            kata_types::k8s::container_name(spec)
-                        } else {
-                            String::new()
-                        },
+                        &crate::share_fs::stable_share_owner(
+                            sid,
+                            cid,
+                            spec.annotations()
+                                .as_ref()
+                                .unwrap_or(&std::collections::HashMap::new()),
+                            ctx.use_stable_name,
+                        ),
                         read_only,
                         ctx.agent.clone(),
                         self.volume_manager.clone(),
