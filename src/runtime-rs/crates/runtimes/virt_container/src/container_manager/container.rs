@@ -53,6 +53,7 @@ pub struct Container {
     resource_manager: Arc<ResourceManager>,
     logger: slog::Logger,
     pub(crate) passfd_listener_addr: Option<(String, u32)>,
+    snapshot: Arc<crate::snapshot::Snapshot>,
 }
 
 fn process_uses_passfd_io(inner: &ContainerInner, process: &ContainerProcess) -> Result<bool> {
@@ -76,6 +77,7 @@ impl Container {
         agent: Arc<dyn Agent>,
         resource_manager: Arc<ResourceManager>,
         passfd_listener_addr: Option<(String, u32)>,
+        snapshot: Arc<crate::snapshot::Snapshot>,
     ) -> Result<Self> {
         let container_id = ContainerID::new(&config.container_id).context("new container id")?;
         let logger = sl!().new(o!("container_id" => config.container_id.clone()));
@@ -109,6 +111,7 @@ impl Container {
             resource_manager,
             logger,
             passfd_listener_addr,
+            snapshot,
         })
     }
 
@@ -184,6 +187,11 @@ impl Container {
             .handler_rootfs_upper(&mut spec)
             .await
             .context("handler rootfs upper")?;
+        if self.snapshot.is_active() {
+            self.snapshot
+                .prepare_container_restore(&mut spec, &self.agent, &self.resource_manager)
+                .await?;
+        }
 
         // handler volumes
         let volumes = self

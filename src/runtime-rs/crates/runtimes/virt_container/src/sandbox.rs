@@ -102,6 +102,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument;
 
+use crate::snapshot::Snapshot;
 use crate::vmm_process::VmmProcessIdentity;
 use crate::UNKNOWN_EXIT_STATUS;
 
@@ -198,6 +199,7 @@ pub struct VirtSandbox {
     factory: Option<Factory>,
     cancel_token: CancellationToken,
     oom_notifier: Arc<CrioOomNotifier>,
+    snapshot: Arc<Snapshot>,
     // Held for the whole teardown, so a second caller waits instead of racing.
     stopping: Arc<Mutex<()>>,
     // One network rescan at a time: every container start triggers one, and
@@ -423,6 +425,7 @@ impl VirtSandbox {
         resource_manager: Arc<ResourceManager>,
         sandbox_config: SandboxConfig,
         factory: Factory,
+        snapshot: Arc<Snapshot>,
     ) -> Result<Self> {
         let config = resource_manager.config().await;
         let keep_abnormal = config.runtime.keep_abnormal;
@@ -445,6 +448,7 @@ impl VirtSandbox {
             factory: Some(factory),
             cancel_token,
             oom_notifier: Arc::new(CrioOomNotifier::default()),
+            snapshot,
             stopping: Arc::new(Mutex::new(())),
             rescan_lock: Arc::new(Mutex::new(())),
             cleanup_steps: Arc::new(Mutex::new(CleanupSteps::default())),
@@ -1522,6 +1526,20 @@ impl Sandbox for VirtSandbox {
                 .and_then(|process| process.selinux_label().clone())
         });
 
+        if let Some(volume) = sandbox_config
+            .annotations
+            .get(kata_types::annotations::KATA_ANNO_VOLUME_VM_SNAPSHOT)
+            .filter(|v| !v.is_empty())
+        {
+            match self.snapshot.arm(&self.hypervisor, volume).await {
+                Ok(()) => info!(sl!(), "booting sandbox from VM snapshot volume {}", volume),
+                Err(e) => warn!(
+                    sl!(),
+                    "VM snapshot volume {} unusable ({}), cold booting", volume, e
+                ),
+            }
+        }
+
         let prepared = self
             .hypervisor
             .prepare_vm(
@@ -1640,6 +1658,13 @@ impl Sandbox for VirtSandbox {
 
         // connect agent
         // set agent socket
+        //
+        if self.snapshot.is_active() {
+            info!(sl!(), "sandbox agent bring-up deferred with snapshot load");
+            inner.state = SandboxState::Running;
+            inner.created_at = Some(std::time::SystemTime::now());
+            return Ok(());
+        }
         let address = self
             .hypervisor
             .get_agent_socket()
@@ -2318,6 +2343,13 @@ impl Sandbox for VirtSandbox {
         Ok(())
     }
 
+    async fn checkpoint(&self, path: &str) -> Result<()> {
+        self.hypervisor
+            .checkpoint_vm(path)
+            .await
+            .context("sandbox: failed to checkpoint vm")
+    }
+
     async fn set_iptables(&self, is_ipv6: bool, data: Vec<u8>) -> Result<Vec<u8>> {
         info!(sl!(), "sb: set_iptables invoked");
         let req = SetIPTablesRequest { is_ipv6, data };
@@ -2521,6 +2553,7 @@ impl Persist for VirtSandbox {
             // A restored sandbox is handed back its containers by the shim, so
             // this starts out empty and fills up as they are created again.
             oom_notifier: Arc::new(CrioOomNotifier::default()),
+            snapshot: Arc::new(Snapshot::default()),
             stopping: Arc::new(Mutex::new(())),
             rescan_lock: Arc::new(Mutex::new(())),
             cleanup_steps: Arc::new(Mutex::new(CleanupSteps::default())),
