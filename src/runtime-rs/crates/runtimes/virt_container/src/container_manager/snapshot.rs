@@ -91,17 +91,13 @@ impl ContainerManager for SnapshotContainerManager {
                     .await
                     .context("attach pause rootfs for snapshot device parity")?;
             }
-            if self.resource_manager.has_share_fs().await {
+            if crate::snapshot::has_shared_fs(&self.resource_manager).await {
                 let _ = self
                     .resource_manager
                     .handler_volumes(&config.container_id, &sp)
                     .await
                     .context("share pause volumes for snapshot restore")?;
-                self.snapshot.prepare_shared_rootfs_mountpoints(
-                    &self.sid,
-                    &config.container_id,
-                    &sp,
-                );
+                self.snapshot.prepare_pause_share_dir();
             }
             info!(
                 sl!(),
