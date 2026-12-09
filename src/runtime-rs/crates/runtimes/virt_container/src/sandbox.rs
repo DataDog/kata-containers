@@ -102,7 +102,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument;
 
-use crate::vm_snapshot::VmRestore;
+use crate::vm_restore::VmRestore;
 use crate::vmm_process::VmmProcessIdentity;
 use crate::UNKNOWN_EXIT_STATUS;
 

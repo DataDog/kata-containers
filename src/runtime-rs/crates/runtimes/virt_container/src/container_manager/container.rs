@@ -53,7 +53,7 @@ pub struct Container {
     resource_manager: Arc<ResourceManager>,
     logger: slog::Logger,
     pub(crate) passfd_listener_addr: Option<(String, u32)>,
-    vm_restore: Arc<crate::vm_snapshot::VmRestore>,
+    vm_restore: Arc<crate::vm_restore::VmRestore>,
 }
 
 fn process_uses_passfd_io(inner: &ContainerInner, process: &ContainerProcess) -> Result<bool> {
@@ -77,7 +77,7 @@ impl Container {
         agent: Arc<dyn Agent>,
         resource_manager: Arc<ResourceManager>,
         passfd_listener_addr: Option<(String, u32)>,
-        vm_restore: Arc<crate::vm_snapshot::VmRestore>,
+        vm_restore: Arc<crate::vm_restore::VmRestore>,
     ) -> Result<Self> {
         let container_id = ContainerID::new(&config.container_id).context("new container id")?;
         let logger = sl!().new(o!("container_id" => config.container_id.clone()));

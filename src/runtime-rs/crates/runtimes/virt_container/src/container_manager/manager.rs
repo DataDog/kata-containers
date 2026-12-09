@@ -45,7 +45,7 @@ pub struct VirtContainerManager {
     hypervisor: Arc<dyn Hypervisor>,
     vmm_master_tid: OnceCell<u32>,
     oom_notifier: Arc<CrioOomNotifier>,
-    vm_restore: Arc<crate::vm_snapshot::VmRestore>,
+    vm_restore: Arc<crate::vm_restore::VmRestore>,
 }
 
 impl std::fmt::Debug for VirtContainerManager {
@@ -72,7 +72,7 @@ impl VirtContainerManager {
         hypervisor: Arc<dyn Hypervisor>,
         resource_manager: Arc<ResourceManager>,
         oom_notifier: Arc<CrioOomNotifier>,
-        vm_restore: Arc<crate::vm_snapshot::VmRestore>,
+        vm_restore: Arc<crate::vm_restore::VmRestore>,
     ) -> Self {
         Self {
             sid: sid.to_string(),
