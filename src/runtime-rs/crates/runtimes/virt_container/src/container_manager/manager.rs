@@ -45,7 +45,7 @@ pub struct VirtContainerManager {
     hypervisor: Arc<dyn Hypervisor>,
     vmm_master_tid: OnceCell<u32>,
     oom_notifier: Arc<CrioOomNotifier>,
-    vm_restore: Arc<crate::vm_restore::VmRestore>,
+    snapshot: Arc<crate::snapshot::Snapshot>,
 }
 
 impl std::fmt::Debug for VirtContainerManager {
@@ -72,7 +72,7 @@ impl VirtContainerManager {
         hypervisor: Arc<dyn Hypervisor>,
         resource_manager: Arc<ResourceManager>,
         oom_notifier: Arc<CrioOomNotifier>,
-        vm_restore: Arc<crate::vm_restore::VmRestore>,
+        snapshot: Arc<crate::snapshot::Snapshot>,
     ) -> Self {
         Self {
             sid: sid.to_string(),
@@ -83,7 +83,7 @@ impl VirtContainerManager {
             hypervisor,
             vmm_master_tid: OnceCell::new(),
             oom_notifier,
-            vm_restore,
+            snapshot,
         }
     }
 
@@ -108,7 +108,7 @@ impl ContainerManager for VirtContainerManager {
             self.agent.clone(),
             self.resource_manager.clone(),
             self.hypervisor.get_passfd_listener_addr().await.ok(),
-            self.vm_restore.clone(),
+            self.snapshot.clone(),
         )
         .await
         .context("new container")?;

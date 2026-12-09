@@ -228,7 +228,7 @@ impl TemplateVm {
             resource_manager.clone(),
             sandbox_config,
             factory,
-            Arc::new(crate::vm_restore::VmRestore::default()),
+            Arc::new(crate::snapshot::Snapshot::default()),
         )
         .await
         .context("build sandbox")?;
