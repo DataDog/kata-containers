@@ -56,8 +56,7 @@ pub(crate) struct ResourceManagerInner {
     sid: String,
     toml_config: Arc<TomlConfig>,
     agent: Arc<dyn Agent>,
-    pub(crate) hypervisor: Arc<dyn Hypervisor>,
-    pub(crate) vm_restore: crate::vm_restore::VmRestore,
+    hypervisor: Arc<dyn Hypervisor>,
     device_manager: Arc<RwLock<DeviceManager>>,
     network: Option<Arc<dyn Network>>,
     /// Whether the registered network's endpoints were attached. A created
@@ -167,7 +166,6 @@ impl ResourceManagerInner {
         };
         Ok(Self {
             sid: sid.to_string(),
-            vm_restore: crate::vm_restore::VmRestore::default(),
             toml_config,
             agent,
             hypervisor,
@@ -1453,7 +1451,6 @@ impl Persist for ResourceManagerInner {
         Ok(Self {
             sid: resource_args.sid,
             agent: resource_args.agent,
-            vm_restore: crate::vm_restore::VmRestore::default(),
             hypervisor: resource_args.hypervisor,
             device_manager,
             // The endpoints the state recorded, for cleanup to bind

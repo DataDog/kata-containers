@@ -37,14 +37,15 @@ use super::{logger_with_process, Container};
 mod cgroup_usage;
 
 pub struct VirtContainerManager {
-    pub(super) sid: String,
+    sid: String,
     pid: u32,
     containers: Arc<RwLock<HashMap<String, Container>>>,
-    pub(super) resource_manager: Arc<ResourceManager>,
+    resource_manager: Arc<ResourceManager>,
     agent: Arc<dyn Agent>,
     hypervisor: Arc<dyn Hypervisor>,
     vmm_master_tid: OnceCell<u32>,
     oom_notifier: Arc<CrioOomNotifier>,
+    vm_restore: Arc<crate::vm_snapshot::VmRestore>,
 }
 
 impl std::fmt::Debug for VirtContainerManager {
@@ -71,6 +72,7 @@ impl VirtContainerManager {
         hypervisor: Arc<dyn Hypervisor>,
         resource_manager: Arc<ResourceManager>,
         oom_notifier: Arc<CrioOomNotifier>,
+        vm_restore: Arc<crate::vm_snapshot::VmRestore>,
     ) -> Self {
         Self {
             sid: sid.to_string(),
@@ -81,10 +83,11 @@ impl VirtContainerManager {
             hypervisor,
             vmm_master_tid: OnceCell::new(),
             oom_notifier,
+            vm_restore,
         }
     }
 
-    pub(super) async fn get_vmm_master_tid(&self) -> Result<u32> {
+    async fn get_vmm_master_tid(&self) -> Result<u32> {
         self.vmm_master_tid
             .get_or_try_init(|| self.hypervisor.get_vmm_master_tid())
             .await
@@ -98,12 +101,6 @@ impl ContainerManager for VirtContainerManager {
     async fn create_container(&self, config: ContainerConfig, spec: oci::Spec) -> Result<PID> {
         let vmm_master_tid = self.get_vmm_master_tid().await?;
 
-        if self.is_restored_sandbox(&config.container_id).await {
-            return self
-                .create_restored_sandbox(&config, &spec, vmm_master_tid)
-                .await;
-        }
-
         let mut container = Container::new(
             vmm_master_tid,
             config.clone(),
@@ -111,6 +108,7 @@ impl ContainerManager for VirtContainerManager {
             self.agent.clone(),
             self.resource_manager.clone(),
             self.hypervisor.get_passfd_listener_addr().await.ok(),
+            self.vm_restore.clone(),
         )
         .await
         .context("new container")?;
@@ -175,11 +173,6 @@ impl ContainerManager for VirtContainerManager {
     #[instrument]
     async fn delete_process(&self, process: &ContainerProcess) -> Result<ProcessStateInfo> {
         let container_id = &process.container_id.container_id;
-        if process.process_type == ProcessType::Container
-            && self.is_restored_sandbox(container_id).await
-        {
-            return Ok(self.restored_sandbox_state().await);
-        }
         match process.process_type {
             ProcessType::Container => {
                 let mut containers = self.containers.write().await;
@@ -278,12 +271,8 @@ impl ContainerManager for VirtContainerManager {
 
     #[instrument]
     async fn kill_process(&self, req: &KillRequest) -> Result<()> {
-        let container_id = &req.process.container_id.container_id;
-        if is_termination_signal(req.signal) && self.is_restored_sandbox(container_id).await {
-            self.resource_manager.mark_pause_exit().await;
-            return Ok(());
-        }
         let containers = self.containers.read().await;
+        let container_id = &req.process.container_id.container_id;
 
         // According to CRI specs, kubelet will call StopPodSandbox()
         // at least once before calling RemovePodSandbox and this call
@@ -350,15 +339,6 @@ impl ContainerManager for VirtContainerManager {
     async fn wait_process(&self, process: &ContainerProcess) -> Result<ProcessExitStatus> {
         let logger = logger_with_process(process);
 
-        if process.process_type == ProcessType::Container
-            && self
-                .is_restored_sandbox(&process.container_id.container_id)
-                .await
-        {
-            info!(logger, "sandbox task wait parked (snapshot-restored)");
-            return Ok(self.wait_restored_sandbox().await);
-        }
-
         let containers = self.containers.read().await;
         let container_id = &process.container_id.container_id;
         let c = containers
@@ -387,13 +367,8 @@ impl ContainerManager for VirtContainerManager {
 
     #[instrument]
     async fn start_process(&self, process: &ContainerProcess) -> Result<PID> {
-        let container_id = &process.container_id.container_id;
-        if self.is_restored_sandbox(container_id).await {
-            return Ok(PID {
-                pid: self.get_vmm_master_tid().await?,
-            });
-        }
         let containers = self.containers.read().await;
+        let container_id = &process.container_id.container_id;
         let c = containers
             .get(container_id)
             .ok_or_else(|| Error::ContainerNotFound(container_id.clone()))?;
@@ -434,8 +409,6 @@ impl ContainerManager for VirtContainerManager {
         // is not stored in the containers map. Return a synthetic state for it.
         if let Some(c) = containers.get(container_id) {
             c.state_process(process).await.context("state process")
-        } else if self.is_restored_sandbox(container_id).await {
-            Ok(self.restored_sandbox_state().await)
         } else if container_id == &self.sid {
             let vmm_pid = self.get_vmm_master_tid().await?;
             Ok(ProcessStateInfo {

@@ -247,42 +247,6 @@ impl ResourceManager {
         inner.handler_rootfs_upper(spec).await
     }
 
-    pub async fn arm_vm_restore(&self, volume_name: &str) -> anyhow::Result<()> {
-        let inner = self.inner.read().await;
-        inner.vm_restore.arm(&inner.hypervisor, volume_name).await
-    }
-
-    pub async fn is_restoring(&self) -> bool {
-        self.inner.read().await.vm_restore.is_active()
-    }
-
-    pub async fn take_pending_load(&self) -> Option<Arc<dyn hypervisor::Hypervisor>> {
-        self.inner.read().await.vm_restore.take_pending_load()
-    }
-
-    pub async fn wait_pause_exit(&self) {
-        let rx = { self.inner.read().await.vm_restore.subscribe_pause_exit() };
-        if let Some(mut rx) = rx {
-            let _ = rx.wait_for(|exited| *exited).await;
-        }
-    }
-
-    pub async fn mark_pause_exit(&self) {
-        self.inner.read().await.vm_restore.mark_pause_exit();
-    }
-
-    pub async fn pause_exited(&self) -> bool {
-        self.inner.read().await.vm_restore.pause_exited()
-    }
-
-    pub async fn strip_vm_snapshot_mounts(&self, spec: &mut oci::Spec) {
-        self.inner
-            .read()
-            .await
-            .vm_restore
-            .strip_snapshot_mounts(spec);
-    }
-
     pub async fn handler_devices(
         &self,
         cid: &str,

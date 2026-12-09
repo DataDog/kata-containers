@@ -102,12 +102,9 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument;
 
+use crate::vm_snapshot::VmRestore;
 use crate::vmm_process::VmmProcessIdentity;
 use crate::UNKNOWN_EXIT_STATUS;
-
-/// Pod annotation naming the CSI volume (e.g. a ZFS snapshot volume published by
-/// the sandbox checkpointer driver) holding the full VM snapshot to boot from.
-pub const SNAPSHOT_VOLUME_ANNOTATION: &str = "io.katacontainers.volume.vm-snapshot";
 
 pub(crate) const VIRTCONTAINER: &str = "virt_container";
 
@@ -202,6 +199,7 @@ pub struct VirtSandbox {
     factory: Option<Factory>,
     cancel_token: CancellationToken,
     oom_notifier: Arc<CrioOomNotifier>,
+    vm_restore: Arc<VmRestore>,
     // Held for the whole teardown, so a second caller waits instead of racing.
     stopping: Arc<Mutex<()>>,
     // One network rescan at a time: every container start triggers one, and
@@ -427,6 +425,7 @@ impl VirtSandbox {
         resource_manager: Arc<ResourceManager>,
         sandbox_config: SandboxConfig,
         factory: Factory,
+        vm_restore: Arc<VmRestore>,
     ) -> Result<Self> {
         let config = resource_manager.config().await;
         let keep_abnormal = config.runtime.keep_abnormal;
@@ -449,6 +448,7 @@ impl VirtSandbox {
             factory: Some(factory),
             cancel_token,
             oom_notifier: Arc::new(CrioOomNotifier::default()),
+            vm_restore,
             stopping: Arc::new(Mutex::new(())),
             rescan_lock: Arc::new(Mutex::new(())),
             cleanup_steps: Arc::new(Mutex::new(CleanupSteps::default())),
@@ -1526,15 +1526,12 @@ impl Sandbox for VirtSandbox {
                 .and_then(|process| process.selinux_label().clone())
         });
 
-        // Boot the VM from a full snapshot exposed through a CSI volume
-        // (annotation names the volume) when requested; an unusable snapshot
-        // falls back to a normal cold boot.
         if let Some(volume) = sandbox_config
             .annotations
-            .get(SNAPSHOT_VOLUME_ANNOTATION)
+            .get(kata_types::annotations::KATA_ANNO_VOLUME_VM_SNAPSHOT)
             .filter(|v| !v.is_empty())
         {
-            match self.resource_manager.arm_vm_restore(volume).await {
+            match self.vm_restore.arm(&self.hypervisor, volume).await {
                 Ok(()) => info!(sl!(), "booting sandbox from VM snapshot volume {}", volume),
                 Err(e) => warn!(
                     sl!(),
@@ -1662,12 +1659,7 @@ impl Sandbox for VirtSandbox {
         // connect agent
         // set agent socket
         //
-        // A snapshot-restored sandbox keeps the VM paused with the incoming
-        // migration deferred: its captured agent is already initialized and
-        // only reachable once the load resumes the VM at the first workload
-        // container create. Skip the whole agent bring-up (and the sandbox
-        // creation RPCs) for it.
-        if self.resource_manager.is_restoring().await {
+        if self.vm_restore.is_active() {
             info!(sl!(), "sandbox agent bring-up deferred with snapshot load");
             inner.state = SandboxState::Running;
             inner.created_at = Some(std::time::SystemTime::now());
@@ -2561,6 +2553,7 @@ impl Persist for VirtSandbox {
             // A restored sandbox is handed back its containers by the shim, so
             // this starts out empty and fills up as they are created again.
             oom_notifier: Arc::new(CrioOomNotifier::default()),
+            vm_restore: Arc::new(VmRestore::default()),
             stopping: Arc::new(Mutex::new(())),
             rescan_lock: Arc::new(Mutex::new(())),
             cleanup_steps: Arc::new(Mutex::new(CleanupSteps::default())),

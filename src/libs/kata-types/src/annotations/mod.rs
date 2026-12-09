@@ -58,6 +58,8 @@ pub const KATA_ANNO_CONTAINER_RES_SWAP_IN_BYTES: &str =
 
 /// Destination of a block volume mount holding the container rootfs overlay upper/work dirs.
 pub const KATA_ANNO_VOLUME_ROOTFS_UPPER: &str = "io.katacontainers.volume.rootfs-upper";
+/// Pod annotation naming the CSI volume holding the VM snapshot to boot from.
+pub const KATA_ANNO_VOLUME_VM_SNAPSHOT: &str = "io.katacontainers.volume.vm-snapshot";
 
 // Agent related annotations
 /// Prefix for Agent configurations.
