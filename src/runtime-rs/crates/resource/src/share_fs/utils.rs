@@ -138,3 +138,25 @@ pub fn do_get_host_path(
     };
     path.to_str().unwrap().to_string()
 }
+
+pub fn stable_share_owner(
+    sid: &str,
+    cid: &str,
+    annotations: &std::collections::HashMap<String, String>,
+    use_stable_name: bool,
+) -> String {
+    if cid == sid {
+        return "sandbox".to_string();
+    }
+    if use_stable_name {
+        let cname = annotations
+            .get(kata_types::annotations::cri_containerd::CONTAINER_NAME_LABEL_KEY)
+            .or_else(|| annotations.get(kata_types::annotations::crio::CONTAINER_NAME_LABEL_KEY))
+            .map(|n| n.replace('/', "_"))
+            .unwrap_or_default();
+        if !cname.is_empty() {
+            return cname;
+        }
+    }
+    cid.to_string()
+}

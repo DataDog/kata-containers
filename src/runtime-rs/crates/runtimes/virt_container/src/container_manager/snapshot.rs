@@ -91,6 +91,18 @@ impl ContainerManager for SnapshotContainerManager {
                     .await
                     .context("attach pause rootfs for snapshot device parity")?;
             }
+            if self.resource_manager.has_share_fs().await {
+                let _ = self
+                    .resource_manager
+                    .handler_volumes(&config.container_id, &sp)
+                    .await
+                    .context("share pause volumes for snapshot restore")?;
+                self.snapshot.prepare_shared_rootfs_mountpoints(
+                    &self.sid,
+                    &config.container_id,
+                    &sp,
+                );
+            }
             info!(
                 sl!(),
                 "sandbox task create faked: VM snapshot load deferred"

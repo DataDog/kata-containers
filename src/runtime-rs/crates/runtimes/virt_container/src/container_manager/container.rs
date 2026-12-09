@@ -187,10 +187,19 @@ impl Container {
             .handler_rootfs_upper(&mut spec)
             .await
             .context("handler rootfs upper")?;
+        let shared_fs = self.resource_manager.has_share_fs().await;
         if self.snapshot.is_active() {
-            self.snapshot
-                .prepare_container_restore(&mut spec, &self.agent, &self.resource_manager)
-                .await?;
+            self.snapshot.strip_snapshot_mounts(&mut spec);
+            if !shared_fs {
+                self.snapshot
+                    .prepare_container_restore(
+                        &config.container_id,
+                        &mut spec,
+                        &self.agent,
+                        &self.resource_manager,
+                    )
+                    .await?;
+            }
         }
 
         // handler volumes
@@ -199,6 +208,17 @@ impl Container {
             .handler_volumes(&config.container_id, &spec)
             .await
             .context("handler volumes")?;
+
+        if shared_fs && self.snapshot.is_active() {
+            self.snapshot
+                .prepare_container_restore(
+                    &config.container_id,
+                    &mut spec,
+                    &self.agent,
+                    &self.resource_manager,
+                )
+                .await?;
+        }
         let mut oci_mounts = vec![];
         for v in volumes {
             let mut volume_mounts = v.get_volume_mount().context("get volume mount")?;

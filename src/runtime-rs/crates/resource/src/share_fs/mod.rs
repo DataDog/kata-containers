@@ -20,6 +20,7 @@ mod utils;
 use tokio::sync::Mutex;
 pub use utils::{
     do_get_guest_path, do_get_guest_share_path, do_get_host_path, get_host_rw_shared_path,
+    stable_share_owner,
 };
 mod virtio_fs_share_mount;
 pub(crate) use virtio_fs_share_mount::cleanup_host_share_path;

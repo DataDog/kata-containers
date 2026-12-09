@@ -152,6 +152,7 @@ impl Snapshot {
 
     pub(crate) async fn prepare_container_restore(
         &self,
+        cid: &str,
         spec: &mut oci::Spec,
         agent: &Arc<dyn Agent>,
         resource_manager: &Arc<ResourceManager>,
@@ -160,6 +161,11 @@ impl Snapshot {
         let Some(hypervisor) = self.take_pending_load() else {
             return Ok(());
         };
+
+        if resource_manager.has_share_fs().await {
+            let sid = resource_manager.sid().await;
+            self.prepare_shared_rootfs_mountpoints(&sid, cid, spec);
+        }
 
         info!(sl!(), "loading deferred VM snapshot after rootfs attach");
         resource_manager.set_use_stable_share_names(false).await;
