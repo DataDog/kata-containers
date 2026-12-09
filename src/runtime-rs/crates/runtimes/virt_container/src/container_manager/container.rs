@@ -187,7 +187,11 @@ impl Container {
             .handler_rootfs_upper(&mut spec)
             .await
             .context("handler rootfs upper")?;
-        let shared_fs = self.resource_manager.has_share_fs().await;
+        let shared_fs = toml_config
+            .hypervisor
+            .get(&toml_config.runtime.hypervisor_name)
+            .and_then(|h| h.shared_fs.shared_fs.as_deref())
+            .is_some();
         if self.snapshot.is_active() {
             self.snapshot.strip_snapshot_mounts(&mut spec);
             if !shared_fs {
