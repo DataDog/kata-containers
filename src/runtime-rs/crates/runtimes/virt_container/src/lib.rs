@@ -21,7 +21,7 @@ pub mod health_check;
 pub mod oom;
 pub mod sandbox;
 pub mod sandbox_persist;
-pub mod vm_snapshot;
+pub mod vm_restore;
 pub mod vmm_process;
 
 use std::path::Path;
@@ -174,7 +174,7 @@ impl RuntimeHandler for VirtContainer {
             .await?,
         );
         let pid = std::process::id();
-        let vm_restore = Arc::new(vm_snapshot::VmRestore::default());
+        let vm_restore = Arc::new(vm_restore::VmRestore::default());
 
         let sandbox_annotations = sandbox_config.annotations.clone();
         let mut sandbox_files = Vec::new();
@@ -213,7 +213,7 @@ impl RuntimeHandler for VirtContainer {
             vm_restore.clone(),
         )
         .with_sandbox_files(sandbox_files);
-        let container_manager = vm_snapshot::SnapshotContainerManager::new(
+        let container_manager = container_manager::SnapshotContainerManager::new(
             sid,
             container_manager,
             resource_manager,
