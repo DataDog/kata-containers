@@ -196,6 +196,18 @@ impl Qmp {
             .context("set ignore shared memory capability")
     }
 
+    pub fn set_mapped_ram_capability(&mut self) -> Result<()> {
+        self.qmp
+            .execute(&migrate_set_capabilities {
+                capabilities: vec![MigrationCapabilityStatus {
+                    capability: MigrationCapability::mapped_ram,
+                    state: true,
+                }],
+            })
+            .map(|_| ())
+            .context("set mapped-ram capability")
+    }
+
     pub fn execute_migration(&mut self, uri: &str) -> Result<()> {
         self.qmp
             .execute(&migrate {
@@ -1874,6 +1886,15 @@ impl Qmp {
             .execute(&qmp::cont {})
             .map(|_| ())
             .context("execute qmp cont")
+    }
+
+    /// Query the VM run state ("running", "paused", "inmigrate", ...).
+    pub fn query_status(&mut self) -> Result<String> {
+        let st = self
+            .qmp
+            .execute(&qmp::query_status {})
+            .map_err(|e| anyhow!("query_status failed: {:?}", e))?;
+        Ok(format!("{:?}", st.status).to_lowercase())
     }
 
     /// Get vCPU thread IDs through QMP query_cpus_fast.

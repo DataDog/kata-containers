@@ -17,9 +17,9 @@ use crate::{
 };
 
 use crate::utils::{
-    bytes_to_megs, check_unix_socket_path_len, create_dir_all_with_inherit_owner,
-    get_jailer_root, link_rootless_vmm_socket, megs_to_bytes, set_process_credentials,
-    uses_native_ccw_bus, vm_cleanup,
+    bytes_to_megs, check_unix_socket_path_len, create_dir_all_with_inherit_owner, get_jailer_root,
+    link_rootless_vmm_socket, megs_to_bytes, set_process_credentials, uses_native_ccw_bus,
+    vm_cleanup,
 };
 
 use anyhow::{anyhow, Context, Result};
@@ -87,12 +87,14 @@ pub struct QemuInner {
     /// sandbox id
     id: String,
 
+    pub(super) defer_snapshot_load: bool,
+
     qemu_process: Mutex<Option<Child>>,
     qemu_pidfd: Option<Arc<OwnedFd>>,
     vm_exited: std::sync::atomic::AtomicBool,
-    qmp: Option<Qmp>,
+    pub(super) qmp: Option<Qmp>,
 
-    config: HypervisorConfig,
+    pub(super) config: HypervisorConfig,
     devices: Vec<DeviceType>,
     netns: Option<String>,
 
@@ -103,6 +105,7 @@ impl QemuInner {
     pub fn new(exit_notify: mpsc::Sender<()>) -> QemuInner {
         QemuInner {
             id: "".to_string(),
+            defer_snapshot_load: false,
             qemu_process: Mutex::new(None),
             qemu_pidfd: None,
             vm_exited: std::sync::atomic::AtomicBool::new(false),
@@ -589,6 +592,11 @@ impl QemuInner {
     }
 
     async fn boot_from_template(&mut self) -> Result<()> {
+        if self.defer_snapshot_load {
+            info!(sl!(), "snapshot load deferred until container create");
+            return Ok(());
+        }
+
         let qmp = self
             .qmp
             .as_mut()
@@ -644,12 +652,14 @@ impl QemuInner {
         }
 
         // Overall timeout for migration.
-        // Regarding why the timeout is set to 280ms and whether it should be adjusted, we need more empirical data.
-        // For now, we will keep using the previous configuration.
-        let timeout = Duration::from_millis(280);
+        let timeout = if self.config.vm_template.full_snapshot {
+            super::snapshot::SNAPSHOT_SAVE_TIMEOUT
+        } else {
+            Duration::from_millis(280)
+        };
 
         // Polling interval: start small, then back off to reduce load.
-        let poll_interval = Duration::from_millis(20);
+        let poll_interval = super::snapshot::MIGRATION_POLL_INTERVAL;
 
         // Deadline with a timeout.
         let deadline = Instant::now()
@@ -762,12 +772,20 @@ impl QemuInner {
     pub(crate) async fn save_vm(&mut self) -> Result<()> {
         let qmp = self.qmp.as_mut().ok_or(anyhow!("QMP not initialized"))?;
 
-        if self.config.vm_template.boot_to_be_template {
-            qmp.set_ignore_shared_memory_capability()
-                .context("failed to set ignore shared memory capability")?;
-        }
-
-        let uri = format!("exec:cat >{}", self.config.vm_template.device_state_path);
+        let uri = if self.config.vm_template.full_snapshot {
+            // Full mapped-ram snapshot: migrate RAM + device state into a
+            // single seekable file, symmetric with the incoming side in
+            // boot_from_template().
+            qmp.set_mapped_ram_capability()
+                .context("failed to set mapped-ram capability")?;
+            format!("file:{}", self.config.vm_template.device_state_path)
+        } else {
+            if self.config.vm_template.boot_to_be_template {
+                qmp.set_ignore_shared_memory_capability()
+                    .context("failed to set ignore shared memory capability")?;
+            }
+            format!("exec:cat >{}", self.config.vm_template.device_state_path)
+        };
 
         qmp.execute_migration(&uri)
             .context("failed to execute migration")?;
@@ -1588,6 +1606,7 @@ impl Persist for QemuInner {
     async fn restore(exit_notify: mpsc::Sender<()>, hypervisor_state: Self::State) -> Result<Self> {
         Ok(QemuInner {
             id: hypervisor_state.id,
+            defer_snapshot_load: false,
             qemu_process: Mutex::new(None),
             qemu_pidfd: None,
             vm_exited: std::sync::atomic::AtomicBool::new(false),

@@ -48,6 +48,7 @@ pub enum TaskRequest {
     UpdateContainer(UpdateRequest),
     Pid,
     ConnectContainer(ContainerID),
+    CheckpointSandbox(CheckpointRequest),
 }
 
 /// TaskResponse: TaskResponse to shim
@@ -70,6 +71,7 @@ pub enum TaskResponse {
     UpdateContainer,
     Pid(PID),
     ConnectContainer(PID),
+    CheckpointSandbox,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -267,6 +269,11 @@ pub struct KillRequest {
 pub struct ShutdownRequest {
     pub container_id: String,
     pub is_now: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CheckpointRequest {
+    pub path: String,
 }
 
 #[derive(Debug, Clone)]

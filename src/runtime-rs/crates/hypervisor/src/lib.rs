@@ -45,7 +45,7 @@ use std::{collections::HashMap, path::PathBuf};
 ))]
 pub mod ch;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use hypervisor_persist::HypervisorState;
 use kata_types::capabilities::{Capabilities, CapabilityBits};
@@ -162,6 +162,17 @@ pub trait Hypervisor: std::fmt::Debug + Send + Sync {
     async fn get_agent_socket(&self) -> Result<String>;
     async fn disconnect(&self);
     async fn hypervisor_config(&self) -> HypervisorConfig;
+    async fn arm_vm_snapshot(&self, device_path: &str) -> Result<()> {
+        let _ = device_path;
+        Err(anyhow!("arm_vm_snapshot not supported by this hypervisor"))
+    }
+    async fn checkpoint_vm(&self, path: &str) -> Result<()> {
+        let _ = path;
+        Err(anyhow!("checkpoint_vm not supported by this hypervisor"))
+    }
+    async fn load_vm_snapshot(&self) -> Result<()> {
+        Err(anyhow!("load_vm_snapshot not supported by this hypervisor"))
+    }
     /// Queue-pair limit applied before endpoint creation.
     /// Backends may override this with a stricter limit.
     async fn network_queue_limit(&self) -> usize {
