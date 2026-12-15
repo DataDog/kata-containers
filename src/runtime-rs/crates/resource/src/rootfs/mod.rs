@@ -81,7 +81,9 @@ impl RootFsResource {
         bundle_path: &str,
         rootfs_mounts: &[Mount],
         annotations: &HashMap<String, String>,
+        use_stable_name: bool,
     ) -> Result<Arc<dyn Rootfs>> {
+        let share_cid = crate::share_fs::stable_share_owner(sid, cid, annotations, use_stable_name);
         match rootfs_mounts {
             // if rootfs_mounts is empty
             [] => {
@@ -90,7 +92,7 @@ impl RootFsResource {
                     Ok(Arc::new(
                         share_fs_rootfs::ShareFsRootfs::new(
                             share_fs,
-                            cid,
+                            &share_cid,
                             root.path().display().to_string().as_str(),
                             None,
                         )
@@ -179,7 +181,7 @@ impl RootFsResource {
                         Arc::new(
                             share_fs_rootfs::ShareFsRootfs::new(
                                 share_fs,
-                                cid,
+                                &share_cid,
                                 bundle_path,
                                 Some(layer),
                             )

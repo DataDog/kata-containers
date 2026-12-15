@@ -41,6 +41,7 @@ pub struct VolumeContext<'a> {
     pub emptydir_mode: &'a str,
     pub fs_sharing_supported: bool,
     pub block_device_discard_supported: bool,
+    pub use_stable_name: bool,
 }
 
 #[async_trait]
@@ -189,6 +190,14 @@ impl VolumeResource {
                         share_fs,
                         m,
                         cid,
+                        &crate::share_fs::stable_share_owner(
+                            sid,
+                            cid,
+                            spec.annotations()
+                                .as_ref()
+                                .unwrap_or(&std::collections::HashMap::new()),
+                            ctx.use_stable_name,
+                        ),
                         read_only,
                         ctx.agent.clone(),
                         self.volume_manager.clone(),
