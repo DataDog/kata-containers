@@ -12,6 +12,8 @@ use container_inner::ContainerInner;
 mod manager;
 pub use manager::VirtContainerManager;
 mod process;
+mod snapshot;
+pub use snapshot::SnapshotContainerManager;
 
 use common::{error::Error, types::ContainerProcess};
 use containerd_shim_protos::ttrpc;

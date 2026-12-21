@@ -8,6 +8,7 @@ mod cmdline_generator;
 mod inner;
 mod metrics;
 mod qmp;
+mod snapshot;
 
 use crate::device::pci_path::PciPath;
 use crate::device::DeviceType;
@@ -60,6 +61,11 @@ impl Qemu {
 
 #[async_trait]
 impl Hypervisor for Qemu {
+    async fn arm_vm_snapshot(&self, device_path: &str) -> Result<()> {
+        self.inner.write().await.arm_vm_snapshot(device_path);
+        Ok(())
+    }
+
     #[instrument(skip_all)]
     async fn prepare_vm(
         &self,
@@ -119,6 +125,16 @@ impl Hypervisor for Qemu {
     async fn save_vm(&self) -> Result<()> {
         let mut inner = self.inner.write().await;
         inner.save_vm().await
+    }
+
+    async fn checkpoint_vm(&self, path: &str) -> Result<()> {
+        let mut inner = self.inner.write().await;
+        inner.checkpoint_vm(path).await
+    }
+
+    async fn load_vm_snapshot(&self) -> Result<()> {
+        let mut inner = self.inner.write().await;
+        inner.load_vm_snapshot().await
     }
 
     async fn add_device(&self, device: DeviceType) -> Result<DeviceType> {
