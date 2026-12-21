@@ -434,18 +434,18 @@ impl ShareFsVolume {
         share_fs: &Option<Arc<dyn ShareFs>>,
         m: &oci::Mount,
         cid: &str,
+        cname: &str,
         readonly: bool,
         agent: Arc<dyn Agent>,
         volume_manager: Arc<VolumeManager>,
     ) -> Result<Self> {
-        // The file_name is in the format of "sandbox-{uuid}-{file_name}"
         let source_path = get_mount_path(m.source());
-        let file_name = Path::new(&source_path)
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap();
-        let file_name = generate_mount_path("sandbox", file_name);
+        let owner = if cname.is_empty() { cid } else { cname };
+        let file_name: String = format!("{owner}{}", m.destination().display())
+            .replace('/', "_")
+            .chars()
+            .take(200)
+            .collect();
 
         let mut volume = Self {
             share_fs: share_fs.as_ref().map(Arc::clone),
@@ -1257,6 +1257,7 @@ mod test {
             &Some(share_fs),
             &m,
             cid,
+            "",
             readonly,
             agent,
             Arc::new(VolumeManager::new()),

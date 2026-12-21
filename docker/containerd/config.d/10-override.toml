@@ -7,6 +7,10 @@
 
 [hypervisor.qemu]
 kernel_params = "systemd.unified_cgroup_hierarchy=1"
+# Snapshot restore: virtiofsd re-opens the captured VM's shared files by path
+# (find-paths); a path that changed or is gone fails only its own file.
+shared_fs = "virtio-fs"
+virtio_fs_extra_args = ["--announce-submounts", "--migration-mode=find-paths", "--migration-on-error=guest-error", "--thread-pool-size=0"]
 
 [agent.kata]
 debug_console_enabled = false
