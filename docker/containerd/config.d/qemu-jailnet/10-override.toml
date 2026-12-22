@@ -7,10 +7,12 @@
 
 [hypervisor.qemu]
 kernel_params = "systemd.unified_cgroup_hierarchy=1"
+log_level = "warn"
 
 [agent.kata]
 debug_console_enabled = false
 
 [runtime]
 internetworking_model = "jailnet"
+log_level = "warn"
 static_sandbox_resource_mgmt=true
