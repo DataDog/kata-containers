@@ -367,6 +367,10 @@ impl AgentService {
         // Append guest hooks
         append_guest_hooks(&s, &mut oci)?;
 
+        if AGENT_CONFIG.expose_guest_procfs && !is_pod_sandbox {
+            append_guest_procfs_mount(&mut oci);
+        }
+
         // write spec to bundle path, hooks might
         // read ocispec
         let (olddir, sandbox_files) = setup_bundle(&cid, &mut oci)?;
@@ -2240,6 +2244,33 @@ async fn remove_container_resources(sandbox: &mut Sandbox, cid: &str) -> Result<
     Ok(())
 }
 
+const GUEST_PROCFS_MOUNT_DESTINATION: &str = "/run/kata-containers/guest-proc";
+
+fn append_guest_procfs_mount(oci: &mut Spec) {
+    let dest = Path::new(GUEST_PROCFS_MOUNT_DESTINATION);
+    if oci
+        .mounts()
+        .as_ref()
+        .is_some_and(|mounts| mounts.iter().any(|m| m.destination() == dest))
+    {
+        return;
+    }
+
+    let mut mount = oci::Mount::default();
+    mount.set_destination(dest.to_path_buf());
+    mount.set_typ(Some("bind".to_string()));
+    mount.set_source(Some(Path::new("/proc").to_path_buf()));
+    mount.set_options(Some(vec![
+        "bind".to_string(),
+        "ro".to_string(),
+        "nosuid".to_string(),
+        "nodev".to_string(),
+        "noexec".to_string(),
+    ]));
+
+    oci.mounts_mut().get_or_insert_with(Vec::new).push(mount);
+}
+
 fn append_guest_hooks(s: &Sandbox, oci: &mut Spec) -> Result<()> {
     if let Some(ref guest_hooks) = s.hooks {
         if let Some(hooks) = oci.hooks_mut() {
@@ -2830,6 +2861,38 @@ mod tests {
     use test_utils::{assert_result, skip_if_not_root};
     use ttrpc::{r#async::TtrpcContext, MessageHeader};
     use which::which;
+
+    #[test]
+    fn test_append_guest_procfs_mount() {
+        let mut spec = Spec::default();
+        spec.set_mounts(Some(Vec::new()));
+
+        append_guest_procfs_mount(&mut spec);
+        let mounts = spec.mounts().as_ref().unwrap();
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(
+            mounts[0].destination(),
+            Path::new(GUEST_PROCFS_MOUNT_DESTINATION)
+        );
+        assert_eq!(mounts[0].typ().as_deref(), Some("bind"));
+        assert_eq!(mounts[0].source().as_deref(), Some(Path::new("/proc")));
+        assert_eq!(
+            mounts[0].options().as_deref(),
+            Some(
+                &[
+                    "bind".to_string(),
+                    "ro".to_string(),
+                    "nosuid".to_string(),
+                    "nodev".to_string(),
+                    "noexec".to_string(),
+                ][..]
+            )
+        );
+
+        // Calling again should not add a duplicate mount.
+        append_guest_procfs_mount(&mut spec);
+        assert_eq!(spec.mounts().as_ref().unwrap().len(), 1);
+    }
 
     const CGROUP_PARENT: &str = "kata.agent.test.k8s.io";
 
