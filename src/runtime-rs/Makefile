@@ -280,8 +280,8 @@ DEFVIRTIOFSQUEUESIZE ?= 1024
 # see `virtiofsd -h` for possible options.
 # Make sure you quote args.
 DEFVIRTIOFSEXTRAARGS ?= [\"-o\", \"announce_submounts\"]
-DEFENABLEIOTHREADS := false
-DEFINDEPIOTHREADS := 0
+DEFENABLEIOTHREADS := true
+DEFINDEPIOTHREADS := 2
 DEFENABLEVHOSTUSERSTORE := false
 DEFVHOSTUSERSTOREPATH := $(PKGRUNDIR)/vhost-user
 DEFVALIDVHOSTUSERSTOREPATHS := [\"$(DEFVHOSTUSERSTOREPATH)\"]
@@ -622,7 +622,7 @@ ifeq ($(ARCH), s390x)
     DEFSTATICRESOURCEMGMT_QEMU := true
 else ifeq ($(ARCH), aarch64)
     VMROOTFSDRIVER_QEMU := virtio-blk-pci
-    DEFBLOCKSTORAGEDRIVER_QEMU := virtio-scsi
+    DEFBLOCKSTORAGEDRIVER_QEMU := virtio-blk-pci
     # runtime-rs lacks ARM CPU hotplug support (pflash/UEFI, SMP topology,
     # QMP vCPU add for virt machine type). Use static sandbox resource
     # management to size the VM upfront instead.
@@ -630,7 +630,7 @@ else ifeq ($(ARCH), aarch64)
 else
     # Compressed EROFS images use a block device rather than a DAX namespace.
     VMROOTFSDRIVER_QEMU := virtio-blk-pci
-    DEFBLOCKSTORAGEDRIVER_QEMU := virtio-scsi
+    DEFBLOCKSTORAGEDRIVER_QEMU := virtio-blk-pci
 endif
     DEFVCPUS_QEMU := 1
     DEFMAXVCPUS_QEMU := 0
