@@ -421,7 +421,6 @@ impl VirtSandbox {
         resource_manager: Arc<ResourceManager>,
         sandbox_config: SandboxConfig,
         factory: Factory,
-        snapshot: Arc<Snapshot>,
     ) -> Result<Self> {
         let config = resource_manager.config().await;
         let keep_abnormal = config.runtime.keep_abnormal;
@@ -444,7 +443,7 @@ impl VirtSandbox {
             factory: Some(factory),
             cancel_token,
             oom_notifier: Arc::new(CrioOomNotifier::default()),
-            snapshot,
+            snapshot: Arc::new(Snapshot::default()),
             stopping: Arc::new(Mutex::new(())),
             rescan_lock: Arc::new(Mutex::new(())),
             cleanup_steps: Arc::new(Mutex::new(CleanupSteps::default())),
@@ -464,6 +463,11 @@ impl VirtSandbox {
     /// for word of one.
     pub fn oom_notifier(&self) -> Arc<CrioOomNotifier> {
         self.oom_notifier.clone()
+    }
+
+    pub fn with_snapshot(mut self, snapshot: Arc<Snapshot>) -> Self {
+        self.snapshot = snapshot;
+        self
     }
 
     pub fn get_agent(&self) -> Arc<dyn Agent> {

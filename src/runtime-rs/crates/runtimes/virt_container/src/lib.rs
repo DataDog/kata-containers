@@ -192,10 +192,10 @@ impl RuntimeHandler for VirtContainer {
             resource_manager.clone(),
             sandbox_config,
             factory,
-            snapshot.clone(),
         )
         .await
-        .context("new virt sandbox")?;
+        .context("new virt sandbox")?
+        .with_snapshot(snapshot.clone());
         // The rootless VMM user, the created netns and the cgroups exist from
         // here on, and only the state tells recovery about them.
         sandbox
@@ -210,9 +210,9 @@ impl RuntimeHandler for VirtContainer {
             resource_manager.clone(),
             sandbox.oom_notifier(),
             sandbox_annotations,
-            snapshot.clone(),
         )
-        .with_sandbox_files(sandbox_files);
+        .with_sandbox_files(sandbox_files)
+        .with_snapshot(snapshot.clone());
         let container_manager = container_manager::SnapshotContainerManager::new(
             sid,
             container_manager,

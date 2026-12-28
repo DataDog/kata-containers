@@ -76,7 +76,6 @@ impl VirtContainerManager {
         resource_manager: Arc<ResourceManager>,
         oom_notifier: Arc<CrioOomNotifier>,
         sandbox_annotations: HashMap<String, String>,
-        snapshot: Arc<crate::snapshot::Snapshot>,
     ) -> Self {
         Self {
             sid: sid.to_string(),
@@ -89,12 +88,17 @@ impl VirtContainerManager {
             oom_notifier,
             sandbox_annotations,
             sandbox_files: Vec::new(),
-            snapshot,
+            snapshot: Arc::new(crate::snapshot::Snapshot::default()),
         }
     }
 
     pub fn with_sandbox_files(mut self, sandbox_files: Vec<&'static str>) -> Self {
         self.sandbox_files = sandbox_files;
+        self
+    }
+
+    pub fn with_snapshot(mut self, snapshot: Arc<crate::snapshot::Snapshot>) -> Self {
+        self.snapshot = snapshot;
         self
     }
 
