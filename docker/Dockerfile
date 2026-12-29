@@ -119,6 +119,13 @@ COPY docker/containerd/config.d/10-override.toml /kata-build/opt/kata/conf/qemu/
 COPY docker/containerd/config.d/qemu-tapnet/10-override.toml /kata-build/opt/kata/conf/qemu-tapnet/config.d/10-override.toml
 COPY docker/containerd/config.d/qemu-jailnet/10-override.toml /kata-build/opt/kata/conf/qemu-jailnet/config.d/10-override.toml
 
+COPY docker/containerd/config.d/runtime-rs/20-rootless.toml /tmp/20-rootless.toml
+RUN if [ "${KATA_BASE_CONFIG}" = configuration-qemu-runtime-rs ]; then \
+        for variant in qemu qemu-tapnet qemu-jailnet; do \
+            install -m 0644 /tmp/20-rootless.toml "/kata-build/opt/kata/conf/${variant}/config.d/20-rootless.toml"; \
+        done; \
+    fi
+
 # Copy containerd runtime dropin
 COPY docker/containerd/config.d/20-kata-runtime.toml /kata-build/etc/containerd/config.d/20-kata-runtime.toml
 
