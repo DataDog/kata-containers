@@ -5,6 +5,7 @@ variables:
   CI_IMAGE_DIGEST: sha256:2cff3f03ed8a1ab9884fab60ca967fddae91b05b7802aa030995f78d13c8f04e
   # renovate: datasource=git-tags depName=linux packageName=https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
   KERNEL_VERSION: v6.12.118
+  QEMU_VERSION: v11.1.3
   KUBERNETES_CPU_REQUEST: "10"
   KUBERNETES_MEMORY_REQUEST: "20Gi"
   KUBERNETES_MEMORY_LIMIT: "40Gi"
@@ -128,6 +129,48 @@ build-rootfs-arm64:
   tags: [ "docker-in-docker:arm64" ]
   variables:
     ROOTFS_ARCH: arm64
+
+.build-qemu:
+  extends: .build-docker-image
+  stage: build
+  needs: []
+  rules:
+    - if: $GBILITE_GITLAB_ACTION
+      when: never
+    - if: $CI_COMMIT_TAG || $CI_COMMIT_BRANCH
+  script:
+    - >-
+      docker build
+      --build-context ubuntu:22.04=docker-image://registry.ddbuild.io/images/mirror/library/ubuntu:22.04
+      --tag "kata-qemu-builder:${CI_JOB_ID}"
+      --file tools/packaging/static-build/qemu/Dockerfile
+      tools/packaging
+    - >-
+      docker build
+      --file docker/qemu.Dockerfile
+      --build-arg "QEMU_BUILDER_IMAGE=kata-qemu-builder:${CI_JOB_ID}"
+      --build-arg "QEMU_VERSION=${QEMU_VERSION}"
+      --output type=local,dest=.
+      .
+    - tar -tzf "kata-static-qemu-${QEMU_ARCH}.tar.gz" | grep -x "./opt/kata/bin/qemu-system-${QEMU_BINARY_ARCH}"
+  artifacts:
+    paths:
+      - kata-static-qemu-${QEMU_ARCH}.tar.gz
+    expire_in: 1 week
+
+build-qemu-amd64:
+  extends: .build-qemu
+  tags: [ "docker-in-docker:amd64" ]
+  variables:
+    QEMU_ARCH: amd64
+    QEMU_BINARY_ARCH: x86_64
+
+build-qemu-arm64:
+  extends: .build-qemu
+  tags: [ "docker-in-docker:arm64" ]
+  variables:
+    QEMU_ARCH: arm64
+    QEMU_BINARY_ARCH: aarch64
 
 build-shim-amd64:
   image: registry.ddbuild.io/images/mirror/library/golang:1.24.5
@@ -271,6 +314,8 @@ publish-oci-image:
     - "build-kernel-arm64"
     - "build-shim-amd64"
     - "build-shim-arm64"
+    - "build-qemu-amd64"
+    - "build-qemu-arm64"
   variables:
     # Stamp the image with its own tag (OCI_VERSION) so the validation can verify
     # the /opt/kata it bind-mounts is this image. $IMAGE_TAG is set per-rule below.
@@ -328,6 +373,8 @@ publish-oci-image-rust:
     - "build-shim-arm64"
     - "build-shim-rust-amd64"
     - "build-shim-rust-arm64"
+    - "build-qemu-amd64"
+    - "build-qemu-arm64"
   variables:
     EXTRA_ARGS: "-f docker/Dockerfile --build-arg OCI_VERSION=$IMAGE_TAG --build-arg KATA_PKG=kata-static --build-arg SHIM_BINARY=containerd-shim-kata-v2-rust --build-arg KATA_BASE_CONFIG=configuration-qemu-runtime-rs"
   rules:

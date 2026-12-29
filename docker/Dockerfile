@@ -32,9 +32,9 @@ RUN mkdir -p /kata-build/opt/kata/bin \
 # carries configuration-qemu.toml, no runtime-rs/ configs) and kata-static (the
 # runtime-rs/Rust runtime — carries the runtime-rs/ configs, no configuration-qemu.toml).
 # The Go OCI image uses the former (default); the -rust image passes kata-static.
-# We only take qemu/virtiofsd/kernel-adjacent bits; the guest rootfs, shim and
-# BASE CONFIG are built from this checkout by CI and COPY'd below (the bundle's
-# defaults config ships upstream's allowlist and is no longer used).
+# We only take virtiofsd and the non-QEMU share/ bits; QEMU, the guest rootfs,
+# shim and BASE CONFIG are built from this checkout by CI and COPY'd below (the
+# bundle's defaults config ships upstream's allowlist and is no longer used).
 ARG KATA_PKG=kata-go-static
 ARG TARGETARCH
 COPY VERSION /tmp/kata-version
@@ -42,23 +42,16 @@ RUN KATA_VERSION="${KATA_VERSION:-$(cat /tmp/kata-version)}" && \
     echo "Downloading ${KATA_PKG} ${KATA_VERSION} (${TARGETARCH})" && \
     wget -q "https://github.com/kata-containers/kata-containers/releases/download/${KATA_VERSION}/${KATA_PKG}-${KATA_VERSION}-${TARGETARCH}.tar.zst" -O /tmp/kata.tar.zst && \
     tar --zstd -xf /tmp/kata.tar.zst -C /kata-build --wildcards \
-        './opt/kata/bin/qemu-system-*' \
         './opt/kata/libexec/virtiofsd' \
-        './opt/kata/lib/kata-qemu/*' \
-        './opt/kata/include/*' \
         './opt/kata/share/*' \
-        --exclude \
-        './opt/kata/share/kata-containers/*' && \
-    # kata bundles edk2 UEFI firmware for every arch (~290MB of cross-arch
-    # blobs); keep only the target arch's. arm64 uses aarch64, not 32-bit arm.
-    case "${TARGETARCH}" in \
-        amd64) keep_edk2='edk2-(i386|x86_64)-' ;; \
-        arm64) keep_edk2='edk2-aarch64-' ;; \
-        *)     keep_edk2='edk2-' ;; \
-    esac && \
-    find /kata-build/opt/kata/share/kata-qemu/qemu -maxdepth 1 -name 'edk2-*.fd' \
-        | grep -Ev "${keep_edk2}" | xargs -r rm -f && \
+        --exclude './opt/kata/share/kata-containers/*' \
+        --exclude './opt/kata/share/kata-qemu*' && \
     rm -f /tmp/kata.tar.zst
+
+COPY kata-static-qemu-${TARGETARCH}.tar.gz /tmp/kata-static-qemu.tar.gz
+RUN tar -xzf /tmp/kata-static-qemu.tar.gz -C /kata-build && \
+    test -x "/kata-build/opt/kata/bin/qemu-system-$(case "${TARGETARCH}" in amd64) echo x86_64 ;; arm64) echo aarch64 ;; esac)" && \
+    rm -f /tmp/kata-static-qemu.tar.gz
 
 # Copy the guest built with the fork's kata-agent and Datadog overlay.
 COPY kata-rootfs-${TARGETARCH}.img /kata-build/opt/kata/share/kata-containers/kata-containers-datadog.img
