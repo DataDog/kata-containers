@@ -2,7 +2,7 @@
 # Copyright (c) 2020 Ant Group
 #
 # SPDX-License-Identifier: Apache-2.0
-FROM ubuntu:22.04
+FROM ubuntu:24.04
 
 # CACHE_TIMEOUT: date to invalid cache, if the date changes the image will be rebuild
 # This is required to keep build dependencies with security fixes.
@@ -56,36 +56,3 @@ RUN apt-get update && apt-get upgrade -y && \
 	    zlib1g-dev && \
     if [ "$(uname -m)" != s390x ]; then apt-get install -y --no-install-recommends libpmem-dev; fi && \
     apt-get clean && rm -rf /var/lib/apt/lists/
-
-# Detect architecture and set appropriate Ubuntu mirror
-RUN ARCH=$(dpkg --print-architecture) && \
-    if [ "${ARCH}" = "amd64" ]; then \
-        UBUNTU_MIRROR="http://archive.ubuntu.com/ubuntu/"; \
-    else \
-        UBUNTU_MIRROR="http://ports.ubuntu.com/ubuntu-ports/"; \
-    fi && \
-    echo "UBUNTU_MIRROR=${UBUNTU_MIRROR}" > /etc/ubuntu_mirror.env
-
-# Backup sources list and add Noble (24.04) repository
-RUN . /etc/ubuntu_mirror.env && \
-    cp /etc/apt/sources.list /etc/apt/sources.list.backup && \
-    echo "deb ${UBUNTU_MIRROR} noble main universe" > /etc/apt/sources.list.d/noble.list
-
-# Set up APT pinning to prefer Jammy packages by default, but allow liburing from Noble
-RUN mkdir -p /etc/apt/preferences.d && \
-    echo "Package: *\n\
-Pin: release n=jammy\n\
-Pin-Priority: 900\n\
-\n\
-Package: liburing*\n\
-Pin: release n=noble\n\
-Pin-Priority: 950" > /etc/apt/preferences.d/noble-pin
-
-# Update package list and install liburing-dev from Noble
-RUN apt-get update && \
-    apt-get install -y liburing-dev && \
-    rm -rf /var/lib/apt/lists/*
-
-# Remove the Noble repository to prevent accidental upgrades
-RUN rm /etc/apt/sources.list.d/noble.list && \
-    apt-get update
