@@ -8,3 +8,7 @@ rules:
     version: 1.0.0
     description: A container process successfully used CAP_NET_ADMIN
     expression: capabilities.used & CAP_NET_ADMIN > 0 && process.container.id != ""
+  - id: net_raw_capability_used
+    version: 1.0.0
+    description: A container process successfully used CAP_NET_RAW
+    expression: capabilities.used & CAP_NET_RAW > 0 && process.container.id != ""
