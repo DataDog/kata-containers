@@ -1,5 +1,23 @@
 #!/bin/sh
 
+annotation() {
+    grep -oE "\"$1\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$2" | head -n 1 | sed -E 's/.*:[[:space:]]*"([^"]*)"$/\1/'
+}
+
+deadline=$(( $(date +%s) + 30 ))
+while [ -z "${KUBE_NAMESPACE}" ] && [ "$(date +%s)" -lt "${deadline}" ]; do
+    for config_path in /run/kata-containers/*/config.json /run/kata-containers/*/*/config.json; do
+        [ -f "${config_path}" ] || continue
+        kube_namespace=$(annotation 'io\.kubernetes\.cri\.sandbox-namespace' "${config_path}")
+        [ -n "${kube_namespace}" ] || continue
+        export KUBE_NAMESPACE="${kube_namespace}"
+        POD_NAME=$(annotation 'io\.kubernetes\.cri\.sandbox-name' "${config_path}")
+        export POD_NAME
+        break
+    done
+    [ -n "${KUBE_NAMESPACE}" ] || sleep 0.05
+done
+
 # Get DD_SITE from container env variables
 for config_path in /run/kata-containers/*/config.json /run/kata-containers/*/*/config.json; do
     [ -f "${config_path}" ] || continue
