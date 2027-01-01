@@ -340,6 +340,7 @@ impl TryFrom<TaskResponse> for api::Empty {
             TaskResponse::ResumeContainer => Ok(api::Empty::new()),
             TaskResponse::ResizeProcessPTY => Ok(api::Empty::new()),
             TaskResponse::UpdateContainer => Ok(api::Empty::new()),
+            TaskResponse::CheckpointSandbox => Ok(api::Empty::new()),
             _ => Err(anyhow!(Error::UnexpectedResponse(
                 from,
                 type_name::<Self>().to_string()

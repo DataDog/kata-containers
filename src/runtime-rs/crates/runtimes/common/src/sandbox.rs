@@ -61,6 +61,10 @@ pub trait Sandbox: Send + Sync {
     async fn get_iptables(&self, is_ipv6: bool) -> Result<Vec<u8>>;
     async fn direct_volume_stats(&self, volume_path: &str) -> Result<String>;
     async fn direct_volume_resize(&self, resize_req: agent::ResizeVolumeRequest) -> Result<()>;
+    async fn checkpoint(&self, path: &str) -> Result<()> {
+        let _ = path;
+        Err(anyhow::anyhow!("checkpoint not supported by this sandbox"))
+    }
     async fn agent_sock(&self) -> Result<String>;
     async fn wait_process(
         &self,
